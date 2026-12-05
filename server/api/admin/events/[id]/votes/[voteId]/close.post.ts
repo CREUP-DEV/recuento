@@ -9,13 +9,13 @@ export default defineEventHandler(async (event) => {
   const eventId = getRouterParam(event, 'id')
   const voteId = getRouterParam(event, 'voteId')
   if (!eventId || !voteId) {
-    throw createError({ statusCode: 400, message: getApiErrorMessage(event, 'requiredIds') })
+    throw apiError(400, 'requiredIds')
   }
 
   const vote = await requireVoteInAdminScope(eventId, voteId)
 
   if (!vote.open) {
-    throw createError({ statusCode: 400, message: getApiErrorMessage(event, 'voteAlreadyClosed') })
+    throw apiError(400, 'voteAlreadyClosed')
   }
 
   const result = await db.transaction(async (tx) => {
@@ -25,11 +25,7 @@ export default defineEventHandler(async (event) => {
       .where(and(eq(votes.id, voteId), eq(votes.open, true)))
       .returning()
 
-    if (!updated)
-      throw createError({
-        statusCode: 409,
-        message: getApiErrorMessage(event, 'voteAlreadyClosed'),
-      })
+    if (!updated) throw apiError(409, 'voteAlreadyClosed')
 
     const options = await tx
       .select()

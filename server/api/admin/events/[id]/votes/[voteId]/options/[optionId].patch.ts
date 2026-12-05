@@ -12,11 +12,10 @@ export default defineEventHandler(async (event) => {
   const optionId = getRouterParam(event, 'optionId')
   const voteId = getRouterParam(event, 'voteId')
   if (!eventId || !optionId || !voteId) {
-    throw createError({ statusCode: 400, message: getApiErrorMessage(event, 'requiredIds') })
+    throw apiError(400, 'requiredIds')
   }
 
-  const body = await readBody(event)
-  const data = updateOptionSchema.parse(body)
+  const data = await readValidatedJsonBody(event, updateOptionSchema)
   const vote = await requireVoteInAdminScope(eventId, voteId)
   await requireOptionInAdminScope(eventId, voteId, optionId)
 
@@ -27,10 +26,7 @@ export default defineEventHandler(async (event) => {
     data.canWin !== undefined
 
   if (vote.open && isStructuralChange) {
-    throw createError({
-      statusCode: 409,
-      message: getApiErrorMessage(event, 'optionChangeWhileOpen'),
-    })
+    throw apiError(409, 'optionChangeWhileOpen')
   }
 
   if (data.shortcut) {
@@ -48,20 +44,14 @@ export default defineEventHandler(async (event) => {
       .limit(1)
 
     if (existingShortcut) {
-      throw createError({
-        statusCode: 409,
-        message: getApiErrorMessage(event, 'duplicateAccessShortcut'),
-      })
+      throw apiError(409, 'duplicateAccessShortcut')
     }
   }
 
   const updateData = pickDefined(data, ['label', 'color', 'shortcut', 'canWin'])
 
   if (Object.keys(updateData).length === 0) {
-    throw createError({
-      statusCode: 400,
-      message: getApiErrorMessage(event, 'missingUpdateFields'),
-    })
+    throw apiError(400, 'missingUpdateFields')
   }
 
   const [updated] = await db
@@ -77,7 +67,7 @@ export default defineEventHandler(async (event) => {
     .returning()
 
   if (!updated) {
-    throw createError({ statusCode: 404, message: getApiErrorMessage(event, 'optionNotFound') })
+    throw apiError(404, 'optionNotFound')
   }
 
   if (isStructuralChange) {

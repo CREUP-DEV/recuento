@@ -8,8 +8,7 @@ import { writeAuditLog } from '#server-utils/auditLog'
 
 export default defineEventHandler(async (event) => {
   const eventId = getRouterParam(event, 'id')
-  if (!eventId)
-    throw createError({ statusCode: 400, message: getApiErrorMessage(event, 'requiredEventId') })
+  if (!eventId) throw apiError(400, 'requiredEventId')
 
   const [parentEvent] = await db
     .select({ id: events.id })
@@ -18,11 +17,10 @@ export default defineEventHandler(async (event) => {
     .limit(1)
 
   if (!parentEvent) {
-    throw createError({ statusCode: 404, message: getApiErrorMessage(event, 'eventNotFound') })
+    throw apiError(404, 'eventNotFound')
   }
 
-  const body = await readBody(event)
-  const data = createVoteSchema.parse(body)
+  const data = await readValidatedJsonBody(event, createVoteSchema)
 
   const created = await db.transaction(async (tx) => {
     const [orderRow] = await tx
@@ -48,8 +46,7 @@ export default defineEventHandler(async (event) => {
     return inserted
   })
 
-  if (!created)
-    throw createError({ statusCode: 500, message: getApiErrorMessage(event, 'voteCreateFailed') })
+  if (!created) throw apiError(500, 'voteCreateFailed')
 
   emitContentChanged({ type: 'content-changed', scope: 'vote', eventId, voteId: created.id })
   await writeAuditLog(event, {

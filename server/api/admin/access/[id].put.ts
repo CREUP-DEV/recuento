@@ -1,5 +1,4 @@
 import { eq } from 'drizzle-orm'
-import { createError } from 'h3'
 import { db } from '#db'
 import { adminAccess } from '#db/schema'
 import { assertAdminAccessCanBeRevoked, getAdminAccessForUpdate } from '#server-utils/adminAccess'
@@ -8,15 +7,13 @@ import { updateAdminAccessSchema } from '#validation/adminAccess'
 
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')
-  if (!id) throw createError({ statusCode: 400, message: getApiErrorMessage(event, 'requiredId') })
+  if (!id) throw apiError(400, 'requiredId')
 
-  const body = await readBody(event)
-  const data = updateAdminAccessSchema.parse(body)
+  const data = await readValidatedJsonBody(event, updateAdminAccessSchema)
 
   const { before, updated } = await db.transaction(async (tx) => {
     const entry = await getAdminAccessForUpdate(tx, id)
-    if (!entry)
-      throw createError({ statusCode: 404, message: getApiErrorMessage(event, 'accessNotFound') })
+    if (!entry) throw apiError(404, 'accessNotFound')
 
     if (!data.active) {
       await assertAdminAccessCanBeRevoked(tx, entry)
@@ -28,11 +25,7 @@ export default defineEventHandler(async (event) => {
       .where(eq(adminAccess.id, id))
       .returning()
 
-    if (!row)
-      throw createError({
-        statusCode: 500,
-        message: getApiErrorMessage(event, 'accessUpdateFailed'),
-      })
+    if (!row) throw apiError(500, 'accessUpdateFailed')
 
     return { before: entry, updated: row }
   })

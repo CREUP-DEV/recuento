@@ -6,7 +6,7 @@ import { writeAuditLog } from '#server-utils/auditLog'
 
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')
-  if (!id) throw createError({ statusCode: 400, message: getApiErrorMessage(event, 'requiredId') })
+  if (!id) throw apiError(400, 'requiredId')
 
   const [openVote] = await db
     .select({
@@ -25,7 +25,7 @@ export default defineEventHandler(async (event) => {
     .returning()
 
   if (!deleted) {
-    throw createError({ statusCode: 404, message: getApiErrorMessage(event, 'eventNotFound') })
+    throw apiError(404, 'eventNotFound')
   }
 
   await db

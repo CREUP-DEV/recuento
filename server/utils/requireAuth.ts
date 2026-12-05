@@ -1,8 +1,7 @@
 import type { H3Event } from 'h3'
-import { createError } from 'h3'
 import { auth } from './auth'
 import { isAdminEmailAuthorized, normalizeAdminEmail } from './adminAccess'
-import { getDefaultApiErrorMessage } from './apiErrorMessages'
+import { apiError } from './apiErrors'
 
 export type AdminSession = Awaited<ReturnType<typeof auth.api.getSession>>
 
@@ -16,18 +15,12 @@ export async function requireAuth(event: H3Event) {
   })
 
   if (!session) {
-    throw createError({
-      statusCode: 401,
-      message: getDefaultApiErrorMessage('unauthorized'),
-    })
+    throw apiError(401, 'unauthorized')
   }
 
   const normalizedEmail = session.user.email ? normalizeAdminEmail(session.user.email) : ''
   if (!normalizedEmail || !(await isAdminEmailAuthorized(normalizedEmail))) {
-    throw createError({
-      statusCode: 403,
-      message: getDefaultApiErrorMessage('forbidden'),
-    })
+    throw apiError(403, 'forbidden')
   }
 
   event.context.adminSession = session

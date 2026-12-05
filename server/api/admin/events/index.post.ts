@@ -7,8 +7,7 @@ import { generateEventSlug } from '#server-utils/slug'
 import { writeAuditLog } from '#server-utils/auditLog'
 
 export default defineEventHandler(async (event) => {
-  const body = await readBody(event)
-  const data = createEventSchema.parse(body)
+  const data = await readValidatedJsonBody(event, createEventSchema)
 
   const created = await db.transaction(async (tx) => {
     const [orderRow] = await tx
@@ -33,8 +32,7 @@ export default defineEventHandler(async (event) => {
     return inserted
   })
 
-  if (!created)
-    throw createError({ statusCode: 500, message: getApiErrorMessage(event, 'eventCreateFailed') })
+  if (!created) throw apiError(500, 'eventCreateFailed')
 
   emitContentChanged({ type: 'content-changed', scope: 'events', eventId: created.id })
   await writeAuditLog(event, {

@@ -1,12 +1,11 @@
 import { z } from 'zod'
-import { getDefaultApiErrorMessage } from '#server-utils/apiErrorMessages'
 
 const slugField = z
   .string()
   .trim()
   .min(1)
   .max(100)
-  .regex(/^[a-z0-9-]+$/, getDefaultApiErrorMessage('invalidSlug'))
+  .regex(/^[a-z0-9-]+$/, 'invalidSlug')
 
 export const createVoteSchema = z.object({
   name: z.string().min(1).max(500),

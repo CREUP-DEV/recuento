@@ -7,7 +7,7 @@ export default defineEventHandler(async (event) => {
   const eventId = getRouterParam(event, 'eventId')
   const voteId = getRouterParam(event, 'voteId')
   if (!eventId || !voteId) {
-    throw createError({ statusCode: 400, message: getApiErrorMessage(event, 'requiredIds') })
+    throw apiError(400, 'requiredIds')
   }
 
   const parentEvent = await db.query.events.findFirst({
@@ -19,7 +19,7 @@ export default defineEventHandler(async (event) => {
   })
 
   if (!parentEvent) {
-    throw createError({ statusCode: 404, message: getApiErrorMessage(event, 'voteNotFound') })
+    throw apiError(404, 'voteNotFound')
   }
 
   const vote = await db.query.votes.findFirst({
@@ -39,7 +39,7 @@ export default defineEventHandler(async (event) => {
   })
 
   if (!vote || !vote.event?.visible || vote.event.deletedAt) {
-    throw createError({ statusCode: 404, message: getApiErrorMessage(event, 'voteNotFound') })
+    throw apiError(404, 'voteNotFound')
   }
 
   return {

@@ -5,7 +5,7 @@ import { toPublicEvent, toPublicVote } from '../../utils/publicDtos'
 
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')
-  if (!id) throw createError({ statusCode: 400, message: getApiErrorMessage(event, 'requiredId') })
+  if (!id) throw apiError(400, 'requiredId')
 
   const [ev] = await db
     .select()
@@ -20,7 +20,7 @@ export default defineEventHandler(async (event) => {
     .limit(1)
 
   if (!ev) {
-    throw createError({ statusCode: 404, message: getApiErrorMessage(event, 'eventNotFound') })
+    throw apiError(404, 'eventNotFound')
   }
 
   const eventVotes = await db.query.votes.findMany({

@@ -1,0 +1,1 @@
+ALTER TABLE "vote_options" ADD COLUMN "version" integer DEFAULT 0 NOT NULL;

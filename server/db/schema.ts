@@ -107,6 +107,10 @@ export const voteOptions = pgTable(
     label: text('label').notNull(),
     color: text('color'),
     count: integer('count').default(0).notNull(),
+    // Bumped by every count change (increment, decrement, set-count). The admin
+    // panel keeps the count with the highest version, so a late response or an
+    // older snapshot can never overwrite a newer count.
+    version: integer('version').default(0).notNull(),
     order: integer('order').default(0).notNull(),
     shortcut: text('shortcut'),
     canWin: boolean('can_win').default(true).notNull(),

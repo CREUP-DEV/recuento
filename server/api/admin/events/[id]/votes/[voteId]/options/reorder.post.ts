@@ -15,18 +15,13 @@ const reorderSchema = z.object({
 export default defineEventHandler(async (event) => {
   const eventId = getRouterParam(event, 'id')
   const voteId = getRouterParam(event, 'voteId')
-  if (!eventId || !voteId)
-    throw createError({ statusCode: 400, message: getApiErrorMessage(event, 'requiredIds') })
+  if (!eventId || !voteId) throw apiError(400, 'requiredIds')
 
-  const body = await readBody(event)
-  const { orderedIds, colorOverrides } = reorderSchema.parse(body)
+  const { orderedIds, colorOverrides } = await readValidatedJsonBody(event, reorderSchema)
 
   const vote = await requireVoteInAdminScope(eventId, voteId)
   if (vote.open) {
-    throw createError({
-      statusCode: 409,
-      message: getApiErrorMessage(event, 'optionChangeWhileOpen'),
-    })
+    throw apiError(409, 'optionChangeWhileOpen')
   }
 
   const updated = await db.transaction(async (tx) => {
@@ -45,10 +40,7 @@ export default defineEventHandler(async (event) => {
       existingIds.every((id, index) => id === nextIds[index])
 
     if (hasDuplicates || !sameSet) {
-      throw createError({
-        statusCode: 400,
-        message: getApiErrorMessage(event, 'invalidOptionSet'),
-      })
+      throw apiError(400, 'invalidOptionSet')
     }
 
     // Move current orders out of the constrained range first so the final

@@ -8,8 +8,7 @@ import { writeAuditLog } from '#server-utils/auditLog'
 export default defineEventHandler(async (event) => {
   const eventId = getRouterParam(event, 'id')
   const voteId = getRouterParam(event, 'voteId')
-  if (!eventId || !voteId)
-    throw createError({ statusCode: 400, message: getApiErrorMessage(event, 'requiredIds') })
+  if (!eventId || !voteId) throw apiError(400, 'requiredIds')
 
   const vote = await requireVoteInAdminScope(eventId, voteId)
 
@@ -20,7 +19,7 @@ export default defineEventHandler(async (event) => {
     .returning()
 
   if (!deleted) {
-    throw createError({ statusCode: 404, message: getApiErrorMessage(event, 'voteNotFound') })
+    throw apiError(404, 'voteNotFound')
   }
 
   if (vote.open) {

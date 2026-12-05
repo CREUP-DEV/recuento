@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import { getDefaultApiErrorMessage } from '#server-utils/apiErrorMessages'
 import { isReservedEventSlug } from '#server-utils/slug'
 
 function parseDateValue(value: string) {
@@ -19,18 +18,15 @@ function hasValidDateRange(startDate: string, endDate: string) {
 
 const dateString = z
   .string()
-  .regex(
-    /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?)?$/,
-    getDefaultApiErrorMessage('invalidDateFormat')
-  )
+  .regex(/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?)?$/, 'invalidDateFormat')
 
 const slugField = z
   .string()
   .trim()
   .min(1)
   .max(100)
-  .regex(/^[a-z0-9-]+$/, getDefaultApiErrorMessage('invalidSlug'))
-  .refine((slug) => !isReservedEventSlug(slug), getDefaultApiErrorMessage('invalidSlug'))
+  .regex(/^[a-z0-9-]+$/, 'invalidSlug')
+  .refine((slug) => !isReservedEventSlug(slug), 'invalidSlug')
 
 export const createEventSchema = z
   .object({
@@ -41,7 +37,7 @@ export const createEventSchema = z
     visible: z.boolean().optional().default(true),
   })
   .refine((data) => hasValidDateRange(data.startDate, data.endDate), {
-    message: getDefaultApiErrorMessage('invalidDateRange'),
+    message: 'invalidDateRange',
     path: ['endDate'],
   })
 
@@ -54,7 +50,7 @@ export const updateEventSchema = z
     visible: z.boolean().optional(),
     banner: z
       .string()
-      .regex(/^\/banners\/[\w-]+\.webp$/, getDefaultApiErrorMessage('invalidBannerPath'))
+      .regex(/^\/banners\/[\w-]+\.webp$/, 'invalidBannerPath')
       .nullable()
       .optional(),
   })
@@ -64,7 +60,7 @@ export const updateEventSchema = z
       return true
     },
     {
-      message: getDefaultApiErrorMessage('invalidDateRange'),
+      message: 'invalidDateRange',
       path: ['endDate'],
     }
   )

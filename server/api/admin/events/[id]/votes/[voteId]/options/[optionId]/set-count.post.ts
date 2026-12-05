@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { and, eq, exists, isNull } from 'drizzle-orm'
+import { and, eq, exists, isNull, sql } from 'drizzle-orm'
 import { db } from '#db'
 import { events, votes, voteOptions } from '#db/schema'
 import { emitVoteCountUpdate } from '#server-utils/voteCountEmitter'
@@ -13,15 +13,14 @@ export default defineEventHandler(async (event) => {
   const optionId = getRouterParam(event, 'optionId')
   const voteId = getRouterParam(event, 'voteId')
   if (!eventId || !optionId || !voteId) {
-    throw createError({ statusCode: 400, message: getApiErrorMessage(event, 'requiredIds') })
+    throw apiError(400, 'requiredIds')
   }
 
-  const body = await readBody(event)
-  const data = setCountSchema.parse(body)
+  const data = await readValidatedJsonBody(event, setCountSchema)
 
   const [updated] = await db
     .update(voteOptions)
-    .set({ count: data.count })
+    .set({ count: data.count, version: sql`${voteOptions.version} + 1` })
     .where(
       and(
         eq(voteOptions.id, optionId),
@@ -41,16 +40,16 @@ export default defineEventHandler(async (event) => {
                 isNull(events.deletedAt)
               )
             )
+            // Close updates this row: the share lock makes it wait for counts
+            // in flight, and a count that starts after it sees open = false.
+            .for('share', { of: votes })
         )
       )
     )
     .returning()
 
   if (!updated) {
-    throw createError({
-      statusCode: 409,
-      message: getApiErrorMessage(event, 'voteNotOpenOrOptionMissing'),
-    })
+    throw apiError(409, 'voteNotOpenOrOptionMissing')
   }
 
   await emitVoteCountUpdate(voteId)

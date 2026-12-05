@@ -6,10 +6,17 @@ export type SSENamedEvent =
 
 export type SSEEventHandler = (type: SSENamedEvent | 'connected', data: unknown) => void
 
+export type SSEConnectionState = 'connecting' | 'connected' | 'reconnecting'
+
 export interface UseSSEConnectionOptions {
   url: string | (() => string)
   onEvent: SSEEventHandler
   onConnectionStateChange?: (connected: boolean) => void
+  /**
+   * Called when the stream comes back after a drop. Events sent while it was
+   * down are lost, so pages that only react to events should reload here.
+   */
+  onReconnect?: () => void
 }
 
 const NAMED_EVENTS: SSENamedEvent[] = [
@@ -19,29 +26,93 @@ const NAMED_EVENTS: SSENamedEvent[] = [
   'content-changed',
 ]
 
+// The server sends a `ping` event every 20 s (server/api/sse/votes.get.ts).
+// A connection that has carried nothing for this long is dead even if the
+// browser still reports it open: a Wi-Fi drop or a phone waking from sleep
+// can leave a half-open TCP connection that never fires `error`.
+const STALE_CONNECTION_MS = 50_000
+const INITIAL_RECONNECT_DELAY_MS = 1000
+const MAX_RECONNECT_DELAY_MS = 30_000
+
 export function makeSSEClient(opts: UseSSEConnectionOptions) {
   let eventSource: EventSource | null = null
   let reconnectTimeout: ReturnType<typeof setTimeout> | null = null
-  let reconnectDelay = 1000
+  let watchdogTimeout: ReturnType<typeof setTimeout> | null = null
+  let reconnectDelay = INITIAL_RECONNECT_DELAY_MS
   let stopped = false
+  let connected = false
+  let hasConnected = false
+  let lastMessageAt = 0
+  let browserListenersAttached = false
 
-  function connect() {
+  function setConnected(value: boolean) {
+    if (connected === value) return
+    connected = value
+    opts.onConnectionStateChange?.(value)
+  }
+
+  function clearTimers() {
+    if (reconnectTimeout) {
+      clearTimeout(reconnectTimeout)
+      reconnectTimeout = null
+    }
+    if (watchdogTimeout) {
+      clearTimeout(watchdogTimeout)
+      watchdogTimeout = null
+    }
+  }
+
+  function closeEventSource() {
+    eventSource?.close()
+    eventSource = null
+  }
+
+  function armWatchdog() {
+    lastMessageAt = Date.now()
+    if (watchdogTimeout) clearTimeout(watchdogTimeout)
+    watchdogTimeout = setTimeout(() => {
+      watchdogTimeout = null
+      // Silent for too long: drop it and reconnect straight away.
+      restart()
+    }, STALE_CONNECTION_MS)
+  }
+
+  function scheduleReconnect() {
+    if (stopped || reconnectTimeout) return
+    const jitter = 0.75 + Math.random() * 0.5
+    reconnectTimeout = setTimeout(() => {
+      reconnectTimeout = null
+      reconnectDelay = Math.min(reconnectDelay * 2, MAX_RECONNECT_DELAY_MS)
+      open()
+    }, reconnectDelay * jitter)
+  }
+
+  function open() {
     if (stopped) return
+    closeEventSource()
     const url = typeof opts.url === 'function' ? opts.url() : opts.url
-    eventSource = new EventSource(url)
+    const source = new EventSource(url)
+    eventSource = source
 
-    eventSource.addEventListener('connected', (e) => {
-      reconnectDelay = 1000
-      opts.onConnectionStateChange?.(true)
+    source.addEventListener('connected', (e) => {
+      reconnectDelay = INITIAL_RECONNECT_DELAY_MS
+      armWatchdog()
+      setConnected(true)
+      const isReconnect = hasConnected
+      hasConnected = true
       try {
         opts.onEvent('connected', JSON.parse((e as MessageEvent).data))
       } catch {
         /* ignore */
       }
+      if (isReconnect) opts.onReconnect?.()
     })
 
+    source.addEventListener('ping', () => armWatchdog())
+
     for (const name of NAMED_EVENTS) {
-      eventSource.addEventListener(name, (e) => {
+      source.addEventListener(name, (e) => {
+        armWatchdog()
         try {
           opts.onEvent(name, JSON.parse((e as MessageEvent).data))
         } catch {
@@ -50,41 +121,81 @@ export function makeSSEClient(opts: UseSSEConnectionOptions) {
       })
     }
 
-    eventSource.onerror = () => {
-      opts.onConnectionStateChange?.(false)
-      eventSource?.close()
-      eventSource = null
-      if (stopped) return
-      const jitter = 0.75 + Math.random() * 0.5
-      reconnectTimeout = setTimeout(() => {
-        reconnectDelay = Math.min(reconnectDelay * 2, 30_000)
-        connect()
-      }, reconnectDelay * jitter)
+    source.onerror = () => {
+      // A stale source can still report an error after it was replaced.
+      if (eventSource !== source) return
+      if (watchdogTimeout) {
+        clearTimeout(watchdogTimeout)
+        watchdogTimeout = null
+      }
+      setConnected(false)
+      closeEventSource()
+      scheduleReconnect()
     }
+  }
+
+  // Reconnect now, without waiting for the backoff.
+  function restart() {
+    if (stopped) return
+    clearTimers()
+    reconnectDelay = INITIAL_RECONNECT_DELAY_MS
+    setConnected(false)
+    open()
+  }
+
+  function isStale() {
+    return !connected || Date.now() - lastMessageAt > STALE_CONNECTION_MS
+  }
+
+  // Back online, or the tab came back to the front (a phone unlocked, a
+  // projector laptop woken up): don't sit out the backoff or a dead socket.
+  function onOnline() {
+    restart()
+  }
+
+  function onVisibilityChange() {
+    if (document.visibilityState === 'visible' && isStale()) restart()
+  }
+
+  // Restored from the back/forward cache: the old stream is gone.
+  function onPageShow(e: PageTransitionEvent) {
+    if (e.persisted) restart()
+  }
+
+  function attachBrowserListeners() {
+    if (browserListenersAttached || typeof window === 'undefined') return
+    window.addEventListener('online', onOnline)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    window.addEventListener('pageshow', onPageShow)
+    browserListenersAttached = true
+  }
+
+  function detachBrowserListeners() {
+    if (!browserListenersAttached) return
+    window.removeEventListener('online', onOnline)
+    document.removeEventListener('visibilitychange', onVisibilityChange)
+    window.removeEventListener('pageshow', onPageShow)
+    browserListenersAttached = false
+  }
+
+  function connect() {
+    stopped = false
+    attachBrowserListeners()
+    open()
   }
 
   function disconnect() {
     stopped = true
-    opts.onConnectionStateChange?.(false)
-    if (reconnectTimeout) {
-      clearTimeout(reconnectTimeout)
-      reconnectTimeout = null
-    }
-    eventSource?.close()
-    eventSource = null
+    detachBrowserListeners()
+    clearTimers()
+    closeEventSource()
+    setConnected(false)
   }
 
   function reconnect() {
     stopped = false
-    reconnectDelay = 1000
-    opts.onConnectionStateChange?.(false)
-    if (reconnectTimeout) {
-      clearTimeout(reconnectTimeout)
-      reconnectTimeout = null
-    }
-    eventSource?.close()
-    eventSource = null
-    connect()
+    attachBrowserListeners()
+    restart()
   }
 
   return { connect, disconnect, reconnect }
@@ -96,31 +207,39 @@ export function makeSSEClient(opts: UseSSEConnectionOptions) {
  */
 export function useSSEConnection(opts: UseSSEConnectionOptions) {
   const isConnected = ref(false)
+  const hasConnected = ref(false)
+  const connectionState = computed<SSEConnectionState>(() => {
+    if (isConnected.value) return 'connected'
+    return hasConnected.value ? 'reconnecting' : 'connecting'
+  })
 
   const client = makeSSEClient({
     url: opts.url,
     onConnectionStateChange(connected) {
       isConnected.value = connected
+      if (connected) hasConnected.value = true
       opts.onConnectionStateChange?.(connected)
     },
-    onEvent(type, data) {
-      opts.onEvent(type, data)
-    },
+    onEvent: opts.onEvent,
+    onReconnect: opts.onReconnect,
   })
 
-  // Patch disconnect to also track connected state
-  const originalDisconnect = client.disconnect
-  function disconnect() {
-    originalDisconnect()
-    isConnected.value = false
-  }
-
   if (import.meta.server) {
-    return { isConnected, disconnect, reconnect: client.reconnect }
+    return {
+      isConnected,
+      connectionState,
+      disconnect: client.disconnect,
+      reconnect: client.reconnect,
+    }
   }
 
   onMounted(() => client.connect())
-  onBeforeUnmount(() => disconnect())
+  onBeforeUnmount(() => client.disconnect())
 
-  return { isConnected, disconnect, reconnect: client.reconnect }
+  return {
+    isConnected,
+    connectionState,
+    disconnect: client.disconnect,
+    reconnect: client.reconnect,
+  }
 }

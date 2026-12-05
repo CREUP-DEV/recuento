@@ -4,7 +4,7 @@ import { events } from '#db/schema'
 
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')
-  if (!id) throw createError({ statusCode: 400, message: getApiErrorMessage(event, 'requiredId') })
+  if (!id) throw apiError(400, 'requiredId')
 
   const result = await db.query.events.findFirst({
     where: and(or(eq(events.id, id), eq(events.slug, id)), isNull(events.deletedAt)),
@@ -23,7 +23,7 @@ export default defineEventHandler(async (event) => {
   })
 
   if (!result) {
-    throw createError({ statusCode: 404, message: getApiErrorMessage(event, 'eventNotFound') })
+    throw apiError(404, 'eventNotFound')
   }
 
   return { data: result }

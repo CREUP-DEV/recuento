@@ -10,6 +10,8 @@ export interface VoteCountUpdateEvent {
     label: string
     color: string | null
     count: number
+    /** Bumped by every count change; newer counts have higher versions. */
+    version: number
     canWin: boolean
     thresholdReached: boolean
   }>

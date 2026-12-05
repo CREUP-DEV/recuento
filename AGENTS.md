@@ -97,8 +97,9 @@ docker-compose.production.example.yml
 - Admin vote mutations (increment, decrement, set-count, open, close) emit events after DB write.
 - The SSE endpoint at `/api/sse/votes` pushes updates to connected clients.
 - Clients can filter by `?voteId=` query param.
-- Heartbeat every 30s keeps connections alive.
-- Connection caps live in `sseManager.ts`: 500 per IP (a whole assembly room shares one NAT IP) and 3000 per process. Validate the request before `trackSSEConnection`, and release the slot exactly once (client close or shutdown).
+- Every 20 s the stream sends a named `ping` event, not an SSE comment: comments never reach page scripts. The client (`makeSSEClient` in `app/composables/useSSEConnection.ts`) treats 50 s without any event as a dead connection and reconnects, and also reconnects at once on `online`, on `pageshow` from the back/forward cache and when a stale tab becomes visible. Keep the client timeout above two ping intervals.
+- Events sent while a client was disconnected are lost: pages that only react to events reload their data in `onReconnect`.
+- Connection caps live in `sseManager.ts`: 500 per IP (a whole assembly room shares one NAT IP) and 3000 per process. A public page holds two streams per tab (the `useActiveVote` singleton plus the page's own), so 500 per IP is about 250 tabs. Validate the request before `trackSSEConnection`, and release the slot exactly once (client close or shutdown).
 
 ### Rate Limiting
 
@@ -107,8 +108,9 @@ docker-compose.production.example.yml
 
 ### Error Handling
 
-- Use `createError({ statusCode, message })` — never throw plain errors in handlers.
-- Do not hardcode user-facing error text in route handlers. Prefer stable, language-neutral error keys or generic internal messages, and translate displayed messages in the client with Nuxt i18n.
+- Throw `apiError(statusCode, key, { params?, data? })` (`server/utils/apiErrors.ts`), never plain errors. `key` is one of `API_ERROR_KEYS` (`shared/constants/apiErrors.ts`); it goes out as the message and as `data.messageKey`. The server never sends user-facing text: add the key to `shared/constants/apiErrors.ts` and its text to `apiErrors.*` in both `i18n/locales/*.json`.
+- Read request bodies with `readValidatedJsonBody(event, schema)`: a failed validation answers 400 (a ZodError thrown from a handler becomes a 500). Zod messages in `server/validation/*` are API error keys, so the first one becomes the `messageKey`.
+- `createError` with a plain internal message is only for responses no UI displays (SSE filter, `/health`).
 
 ### Health Check
 
@@ -137,9 +139,17 @@ Never edit existing migration files.
 
 ## Frontend Composables — Use These, Do Not Reinvent
 
+### useSSEConnection
+
+Per-component SSE connection (`makeSSEClient` underneath). Exposes `isConnected` and `connectionState` (`connecting` / `connected` / `reconnecting`), reconnects with exponential backoff plus the watchdog described under SSE, and calls `onReconnect` after a drop.
+
 ### useVoteStream
 
-SSE composable for real-time vote updates. Auto-reconnects with exponential backoff.
+SSE composable for real-time vote updates, built on `useSSEConnection`; refetches the vote on every (re)connection. Show its `connectionState` with `LiveConnectionStatus`, which only warns that results may be out of date once an outage lasts 8 s.
+
+### useApiErrorMessage
+
+`getApiErrorDescription(error)` returns the translated reason from `data.messageKey` (or `undefined`); `getApiErrorMessage(error, fallback)` falls back to `fallback`. `getApiErrorDetails(error)` reads the error's extra `data` fields; note a `$fetch` error nests them as `error.data.data`.
 
 ### useCountUp
 
@@ -165,7 +175,8 @@ Locale-aware date and number formatting using `Intl.DateTimeFormat` and `Intl.Nu
 
 ```
 submit → $fetch → on success: toast.add({ color: 'success' }) + refresh()
-                on error: toast.add({ title: getApiErrorMessage(e, fallback), color: 'error' })
+                on error: toast.add({ title: t('admin.toasts.<action>Error'),
+                                     description: getApiErrorDescription(e), color: 'error' })
 ```
 
 Never redirect from a modal form. Use `refresh()` instead.
@@ -173,7 +184,9 @@ Never redirect from a modal form. Use `refresh()` instead.
 ### Vote Counting
 
 - +1/-1 buttons per option with immediate DB update and SSE broadcast.
-- Counts change only through increment, decrement and set-count, which require an open vote. The option PATCH never accepts `count`.
+- Every count change bumps `vote_options.version`, which increment, decrement and set-count return and SSE `vote-count-update` carries. `useOptimisticCounts` (used by `AdminVotePanel`) keeps the highest-version count per option, so a late response or an older snapshot never moves a count back. While an option has requests in flight its number is frozen at the burst's start plus its clicks; once they settle, the newest confirmed count replaces it. This matters for hidden votes, which get no SSE count updates. A failed request rolls back only its own click and history entry and reloads the event; requests that settle after the vote was closed or reopened touch nothing.
+- Counts change only through increment, decrement and set-count, which require an open vote. Their `EXISTS` check takes `FOR SHARE OF votes`, so closing a vote waits for counts in flight and a count that starts after the close stores nothing.
+- The admin event page merges every snapshot (reload or SSE) by option version, so one that arrives late never moves a count back. Undo waits for the click it undoes and sends nothing if that click was not stored. Count requests time out after 10 s. The option PATCH never accepts `count`.
 - Keyboard shortcuts: assign keys per option via the `shortcut` field. `useVoteKeyboard` ignores auto-repeat (`e.repeat`), IME composition, form fields, `contenteditable` and anything inside a dialog, menu or listbox.
 - Set final count via direct input.
 
@@ -192,6 +205,10 @@ Never redirect from a modal form. Use `refresh()` instead.
 - `deploy.sh` expects Compose service names in `COMPOSE_APP_SERVICE` / `COMPOSE_POSTGRES_SERVICE`, not `container_name` values.
 - `COMPOSE_POSTGRES_SERVICE` is optional when production uses an external PostgreSQL instance.
 - NGINX must forward `Host` and `X-Forwarded-Proto` (the admin same-origin check depends on them), set `X-Forwarded-For` to `$remote_addr`, disable buffering for `/api/sse/`, and block `/health`.
+- `deploy.sh` refuses to deploy while a visible vote is open, checking before the build and again after it. It asks on a TTY and stops otherwise, also when the check cannot run; `DEPLOY_ALLOW_OPEN_VOTE=true` skips it.
+- It dumps the database before migrating (`DEPLOY_DB_BACKUP*`). A failed or empty dump stops the deploy; with `DEPLOY_DB_BACKUP=false` or no `COMPOSE_POSTGRES_SERVICE` (external PostgreSQL) it migrates without a dump. The password reaches `pg_dump` through a temporary `.pgpass`, never through argv.
+- It records the running image in `.recuento-previous-image` (only if healthy) for `bash ./deploy.sh --rollback [tag]`, pinned to its registry digest and never as `:latest` (each deploy pushes the new build as `:latest`). A rollback pulls only when the image is not on the host. Restores (DEPLOYMENT.md) empty the `public` and `drizzle` schemas first and run `pg_restore --single-transaction` without `--clean`. A rollback never reverts migrations: keep migrations backwards compatible (add columns or tables; never rename or drop in the same release).
+- In the remote script, test Compose services with `has_service`, never `docker compose config --services | grep -q`: under pipefail an early grep exit can fail the pipeline.
 - **Image variable: `RECUENTO_IMAGE`, never a bare `IMAGE`.** Every compose file uses `${RECUENTO_IMAGE:-ghcr.io/creup-dev/recuento:latest}` and `deploy.sh` exports `RECUENTO_IMAGE`, so it can't collide with another project's image variable in a shared `.env`.
 
 ---

@@ -46,6 +46,7 @@ const {
   minimumVotes: streamMinimumVotes,
   maxWinners: streamMaxWinners,
   isConnected,
+  connectionState,
   isHidden,
   lastEvent,
 } = useVoteStream(voteId, eventParam)
@@ -142,18 +143,7 @@ useSeoMeta({
         </h1>
         <div class="mt-3 flex items-center gap-3">
           <VoteStatus :open="isOpen" />
-          <span
-            v-if="isConnected"
-            class="flex items-center gap-1.5 text-sm text-green-600 dark:text-green-400"
-          >
-            <span class="relative flex size-2">
-              <span
-                class="animate-pulse-live absolute inline-flex size-full rounded-full bg-green-400 opacity-75"
-              />
-              <span class="relative inline-flex size-2 rounded-full bg-green-500" />
-            </span>
-            {{ t('nav.live') }}
-          </span>
+          <LiveConnectionStatus :state="connectionState" />
         </div>
       </div>
 

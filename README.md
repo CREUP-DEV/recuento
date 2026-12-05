@@ -98,13 +98,16 @@ Variables útiles en local:
 
 El despliegue recomendado es:
 
-- build local con `deploy.sh`
+- build local con `deploy.sh` (se niega si hay una votación abierta)
 - push a GHCR reutilizando la sesión actual de Docker
-- `docker compose pull` + migraciones + restart en el VPS
+- `docker compose pull` + copia de la base de datos + migraciones + restart en el VPS
 
 ```sh
 bash ./deploy.sh
+bash ./deploy.sh --rollback   # vuelve a la imagen anterior; no revierte migraciones
 ```
+
+Detalles en [DEPLOYMENT.md](DEPLOYMENT.md#rollback-y-copias).
 
 Si usas Umami, asegúrate de que `NUXT_UMAMI_HOST` y `NUXT_UMAMI_ID` estén definidos en el entorno local antes de ejecutar `deploy.sh`; ponerlos solo en el `.env` del VPS no reconfigura una imagen ya construida. Lo mismo aplica a `NUXT_DEPLOY_SITE_URL` si el build debe salir con un origen distinto al `localhost` usado en desarrollo.
 

@@ -10,7 +10,7 @@ import { writeAuditLog } from '#server-utils/auditLog'
 
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')
-  if (!id) throw createError({ statusCode: 400, message: getApiErrorMessage(event, 'requiredId') })
+  if (!id) throw apiError(400, 'requiredId')
 
   const [existing] = await db
     .select()
@@ -18,20 +18,16 @@ export default defineEventHandler(async (event) => {
     .where(and(eq(events.id, id), sql`${events.deletedAt} IS NULL`))
     .limit(1)
   if (!existing) {
-    throw createError({ statusCode: 404, message: getApiErrorMessage(event, 'eventNotFound') })
+    throw apiError(404, 'eventNotFound')
   }
 
-  const body = await readBody(event)
-  const data = updateEventSchema.parse(body)
+  const data = await readValidatedJsonBody(event, updateEventSchema)
 
   const startDate = data.startDate ?? existing.startDate
   const endDate = data.endDate ?? existing.endDate
 
   if (!validateEventDateRange(startDate, endDate)) {
-    throw createError({
-      statusCode: 400,
-      message: getApiErrorMessage(event, 'invalidDateRange'),
-    })
+    throw apiError(400, 'invalidDateRange')
   }
 
   if (data.visible === false) {
@@ -42,10 +38,7 @@ export default defineEventHandler(async (event) => {
       .limit(1)
 
     if (openVote) {
-      throw createError({
-        statusCode: 409,
-        message: getApiErrorMessage(event, 'eventHasOpenVote'),
-      })
+      throw apiError(409, 'eventHasOpenVote')
     }
   }
 
@@ -62,10 +55,7 @@ export default defineEventHandler(async (event) => {
   }
 
   if (Object.keys(updateData).length === 0) {
-    throw createError({
-      statusCode: 400,
-      message: getApiErrorMessage(event, 'missingUpdateFields'),
-    })
+    throw apiError(400, 'missingUpdateFields')
   }
 
   const [updated] = await db.update(events).set(updateData).where(eq(events.id, id)).returning()

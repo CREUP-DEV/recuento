@@ -6,24 +6,23 @@ import { emitContentChanged } from '#server-utils/sseManager'
 
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')
-  if (!id) throw createError({ statusCode: 400, message: getApiErrorMessage(event, 'requiredId') })
+  if (!id) throw apiError(400, 'requiredId')
 
   const [ev] = await db
     .select({ id: events.id, slug: events.slug })
     .from(events)
     .where(and(eq(events.id, id), isNull(events.deletedAt)))
     .limit(1)
-  if (!ev)
-    throw createError({ statusCode: 404, message: getApiErrorMessage(event, 'eventNotFound') })
+  if (!ev) throw apiError(404, 'eventNotFound')
 
   const formData = await readMultipartFormData(event)
   if (!formData || formData.length === 0) {
-    throw createError({ statusCode: 400, message: getApiErrorMessage(event, 'bannerMissingFile') })
+    throw apiError(400, 'bannerMissingFile')
   }
 
   const file = formData[0]
   if (!file || !file.filename || !file.data) {
-    throw createError({ statusCode: 400, message: getApiErrorMessage(event, 'bannerInvalidFile') })
+    throw apiError(400, 'bannerInvalidFile')
   }
 
   const storagePath = await saveBannerImage({

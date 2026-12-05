@@ -6,6 +6,9 @@ import {
   releaseSSEConnection,
 } from '../../utils/sseManager'
 
+// The client treats 50 s without any event as a dead connection.
+const SSE_PING_INTERVAL_MS = 20_000
+
 export default defineEventHandler(async (event) => {
   const ip =
     (event.node.req.headers['x-forwarded-for'] as string | undefined)?.split(',')[0]?.trim() ??
@@ -36,13 +39,16 @@ export default defineEventHandler(async (event) => {
 
   writer.write(`event: connected\ndata: ${JSON.stringify({ timestamp: Date.now() })}\n\n`)
 
+  // A named event, not an SSE comment: comments keep proxies from timing the
+  // stream out but never reach page scripts, and the client watchdog
+  // (app/composables/useSSEConnection.ts) needs to see the stream is alive.
   const heartbeat = setInterval(() => {
     try {
-      writer.write(`: heartbeat ${Date.now()}\n\n`)
+      writer.write(`event: ping\ndata: {}\n\n`)
     } catch {
       clearInterval(heartbeat)
     }
-  }, 30_000)
+  }, SSE_PING_INTERVAL_MS)
 
   const handler = (data: SerializedSSEEvent) => {
     if (filterVoteId && data.voteId && data.voteId !== filterVoteId) return

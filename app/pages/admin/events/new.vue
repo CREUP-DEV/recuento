@@ -5,6 +5,7 @@ definePageMeta({
 
 const { t } = useI18n()
 const toast = useToast()
+const { getApiErrorDescription } = useApiErrorMessage()
 const router = useRouter()
 const localePath = useLocalePath()
 
@@ -37,8 +38,12 @@ async function submit() {
     })
     toast.add({ title: t('admin.toasts.eventCreated'), color: 'success' })
     router.push(localePath(`/admin/events/${result.data.slug || result.data.id}`))
-  } catch {
-    toast.add({ title: t('admin.toasts.eventCreateError'), color: 'error' })
+  } catch (error) {
+    toast.add({
+      title: t('admin.toasts.eventCreateError'),
+      description: getApiErrorDescription(error),
+      color: 'error',
+    })
   } finally {
     isSubmitting.value = false
   }

@@ -28,14 +28,18 @@ const { data: eventsData, refresh: refreshEvents } =
   await useFetch<PublicEventListResponse>('/api/events')
 const events = computed(() => eventsData.value?.data ?? [])
 
+function refreshHome() {
+  void refreshActiveVote()
+  void refreshEvents()
+}
+
 useSSEConnection({
   url: '/api/sse/votes',
   onEvent(type) {
-    if (type === 'vote-status-change' || type === 'content-changed') {
-      void refreshActiveVote()
-      void refreshEvents()
-    }
+    if (type === 'vote-status-change' || type === 'content-changed') refreshHome()
   },
+  // A vote may have opened or closed while the stream was down.
+  onReconnect: refreshHome,
 })
 
 useSeoMeta({

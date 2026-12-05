@@ -6,6 +6,7 @@ interface AdminEventVoteOption {
   label: string
   color: string | null
   count: number
+  version?: number
   shortcut: string | null
   canWin: boolean
 }
@@ -36,12 +37,59 @@ interface AdminEventData {
 
 const { t } = useI18n()
 const toast = useToast()
+const { getApiErrorDescription } = useApiErrorMessage()
 const route = useRoute()
 const localePath = useLocalePath()
 const eventParam = route.params.id as string
 
+// Option versions only grow, so a snapshot (a reload or an SSE update) that
+// arrives after a newer one must not move a count back: keep the newer count.
+function mergeOptionsByVersion<T extends { id: string; count: number; version?: number }>(
+  previous: readonly T[] | undefined,
+  next: T[]
+): T[] {
+  const known = new Map((previous ?? []).map((option) => [option.id, option]))
+  return next.map((option) => {
+    // No version: the server does not version counts (an image rollback).
+    if (typeof option.version !== 'number') return option
+    const current = known.get(option.id)
+    return current && (current.version ?? -1) > option.version
+      ? { ...option, count: current.count, version: current.version }
+      : option
+  })
+}
+
+// The transform runs inside useFetch before `eventData` exists, so it reads the
+// last snapshot from here instead.
+let lastEventData: AdminEventData | undefined
+
 const { data: eventData, refresh } = await useFetch<{ data: AdminEventData }>(
-  `/api/admin/events/${eventParam}`
+  `/api/admin/events/${eventParam}`,
+  {
+    transform: (response) => {
+      const previous = lastEventData
+      if (!previous || previous.id !== response.data.id) return response
+      return {
+        data: {
+          ...response.data,
+          votes: response.data.votes.map((vote) => ({
+            ...vote,
+            options: mergeOptionsByVersion(
+              previous.votes.find((entry) => entry.id === vote.id)?.options,
+              vote.options
+            ),
+          })),
+        },
+      }
+    },
+  }
+)
+watch(
+  eventData,
+  (value) => {
+    lastEventData = value?.data
+  },
+  { immediate: true, flush: 'sync' }
 )
 const ev = computed(() => eventData.value?.data)
 const eventId = computed(() => ev.value?.id ?? eventParam)
@@ -136,8 +184,12 @@ async function updateEvent() {
 
     syncEditForm(data)
     toast.add({ title: t('admin.toasts.eventUpdated'), color: 'success' })
-  } catch {
-    toast.add({ title: t('admin.toasts.eventUpdateError'), color: 'error' })
+  } catch (error) {
+    toast.add({
+      title: t('admin.toasts.eventUpdateError'),
+      description: getApiErrorDescription(error),
+      color: 'error',
+    })
   }
 }
 
@@ -171,9 +223,13 @@ async function uploadBanner(e: Event) {
     toast.add({ title: t('admin.toasts.bannerUploaded'), color: 'success' })
     bannerPreview.value = null
     await refresh()
-  } catch {
+  } catch (error) {
     bannerPreview.value = null
-    toast.add({ title: t('admin.toasts.bannerUploadError'), color: 'error' })
+    toast.add({
+      title: t('admin.toasts.bannerUploadError'),
+      description: getApiErrorDescription(error),
+      color: 'error',
+    })
   } finally {
     isUploadingBanner.value = false
     if (target) target.value = ''
@@ -191,8 +247,12 @@ async function removeBanner() {
     })
     toast.add({ title: t('admin.toasts.bannerRemoved'), color: 'success' })
     await refresh()
-  } catch {
-    toast.add({ title: t('admin.toasts.bannerUploadError'), color: 'error' })
+  } catch (error) {
+    toast.add({
+      title: t('admin.toasts.bannerUploadError'),
+      description: getApiErrorDescription(error),
+      color: 'error',
+    })
   } finally {
     isRemovingBanner.value = false
   }
@@ -222,8 +282,12 @@ async function addVote() {
     await refresh()
     await nextTick()
     setTimeout(() => scrollToAdminVote(data.id), 50)
-  } catch {
-    toast.add({ title: t('admin.toasts.voteCreateError'), color: 'error' })
+  } catch (error) {
+    toast.add({
+      title: t('admin.toasts.voteCreateError'),
+      description: getApiErrorDescription(error),
+      color: 'error',
+    })
   } finally {
     isAddingVote.value = false
   }
@@ -235,8 +299,12 @@ async function deleteEvent() {
     await $fetch(`/api/admin/events/${eventId.value}`, { method: 'DELETE' })
     toast.add({ title: t('admin.toasts.eventDeleted'), color: 'success' })
     await navigateTo(localePath('/admin/events'))
-  } catch {
-    toast.add({ title: t('admin.toasts.eventDeleteError'), color: 'error' })
+  } catch (error) {
+    toast.add({
+      title: t('admin.toasts.eventDeleteError'),
+      description: getApiErrorDescription(error),
+      color: 'error',
+    })
   } finally {
     isDeletingEvent.value = false
     showDeleteEventModal.value = false
@@ -306,12 +374,26 @@ const { isConnected: adminRealtimeConnected } = useSSEConnection({
     }
     if (type === 'vote-count-update') {
       const data = payload as { voteId?: string; options?: AdminEventVoteOption[] }
-      if (!data.voteId || !Array.isArray(data.options) || !eventData.value?.data) return
-      const vote = eventData.value.data.votes.find((entry) => entry.id === data.voteId)
-      if (!vote) return
-      vote.options = data.options.map((option) => ({ ...option, shortcut: null }))
+      const current = eventData.value?.data
+      if (!data.voteId || !Array.isArray(data.options) || !current) return
+      if (!current.votes.some((entry) => entry.id === data.voteId)) return
+      const incoming = data.options.map((option) => ({ ...option, shortcut: null }))
+      // useFetch data is a shallowRef: replace it, a nested assignment would
+      // not re-render. Snapshots can arrive out of order: keep newer counts.
+      eventData.value = {
+        data: {
+          ...current,
+          votes: current.votes.map((entry) =>
+            entry.id === data.voteId
+              ? { ...entry, options: mergeOptionsByVersion(entry.options, incoming) }
+              : entry
+          ),
+        },
+      }
     }
   },
+  // Counts and status changes sent while the stream was down are lost.
+  onReconnect: () => void refresh(),
 })
 const adminRealtimeStatus = computed(() =>
   adminRealtimeConnected.value ? t('admin.realtimeConnected') : t('admin.realtimeDisconnected')

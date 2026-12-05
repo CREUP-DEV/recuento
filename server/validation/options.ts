@@ -1,20 +1,10 @@
 import { z } from 'zod'
-import { getDefaultApiErrorMessage } from '#server-utils/apiErrorMessages'
 
-const shortcutField = z
-  .string()
-  .length(1, getDefaultApiErrorMessage('requiredShortcutSingleCharacter'))
-  .nullable()
-  .optional()
+const shortcutField = z.string().length(1, 'requiredShortcutSingleCharacter').nullable().optional()
 
 const HEX_COLOR_RE = /^#([0-9a-fA-F]{6})$/
 
-const colorField = z
-  .string()
-  .length(7)
-  .regex(HEX_COLOR_RE, getDefaultApiErrorMessage('invalidColor'))
-  .nullable()
-  .optional()
+const colorField = z.string().length(7).regex(HEX_COLOR_RE, 'invalidColor').nullable().optional()
 
 export const createOptionSchema = z.object({
   label: z.string().min(1).max(500),

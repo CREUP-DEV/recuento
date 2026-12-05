@@ -1,4 +1,3 @@
-import { createError } from 'h3'
 import { db } from '#db'
 import { adminAccess } from '#db/schema'
 import { normalizeAdminEmail } from '#server-utils/adminAccess'
@@ -6,8 +5,7 @@ import { writeAuditLog } from '#server-utils/auditLog'
 import { createAdminAccessSchema } from '#validation/adminAccess'
 
 export default defineEventHandler(async (event) => {
-  const body = await readBody(event)
-  const data = createAdminAccessSchema.parse(body)
+  const data = await readValidatedJsonBody(event, createAdminAccessSchema)
   const email = normalizeAdminEmail(data.email)
 
   const [created] = await db
@@ -17,10 +15,7 @@ export default defineEventHandler(async (event) => {
     .returning()
 
   if (!created) {
-    throw createError({
-      statusCode: 409,
-      message: getApiErrorMessage(event, 'accessAlreadyExists'),
-    })
+    throw apiError(409, 'accessAlreadyExists')
   }
 
   await writeAuditLog(event, {

@@ -1,5 +1,4 @@
 import { eq } from 'drizzle-orm'
-import { createError } from 'h3'
 import { db } from '#db'
 import { votes } from '#db/schema'
 import { pickDefined } from '#server-utils/pickDefined'
@@ -14,26 +13,19 @@ export default defineEventHandler(async (event) => {
   const eventId = getRouterParam(event, 'id')
   const voteId = getRouterParam(event, 'voteId')
   if (!eventId || !voteId) {
-    throw createError({ statusCode: 400, message: getApiErrorMessage(event, 'requiredIds') })
+    throw apiError(400, 'requiredIds')
   }
 
   const currentVote = await requireVoteInAdminScope(eventId, voteId)
 
-  const body = await readBody(event)
-  const data = updateVoteSchema.parse(body)
+  const data = await readValidatedJsonBody(event, updateVoteSchema)
 
   if (currentVote.open && data.visible === false) {
-    throw createError({
-      statusCode: 409,
-      message: getApiErrorMessage(event, 'voteHiddenOpenBlocked'),
-    })
+    throw apiError(409, 'voteHiddenOpenBlocked')
   }
 
   if (currentVote.open && (data.minimumVotes !== undefined || data.maxWinners !== undefined)) {
-    throw createError({
-      statusCode: 409,
-      message: getApiErrorMessage(event, 'voteResultSettingsLocked'),
-    })
+    throw apiError(409, 'voteResultSettingsLocked')
   }
 
   const updateData = pickDefined(data, [
@@ -49,16 +41,13 @@ export default defineEventHandler(async (event) => {
   }
 
   if (Object.keys(updateData).length === 0) {
-    throw createError({
-      statusCode: 400,
-      message: getApiErrorMessage(event, 'missingUpdateFields'),
-    })
+    throw apiError(400, 'missingUpdateFields')
   }
 
   const [updated] = await db.update(votes).set(updateData).where(eq(votes.id, voteId)).returning()
 
   if (!updated) {
-    throw createError({ statusCode: 404, message: getApiErrorMessage(event, 'voteNotFound') })
+    throw apiError(404, 'voteNotFound')
   }
 
   if (data.visible !== undefined) {

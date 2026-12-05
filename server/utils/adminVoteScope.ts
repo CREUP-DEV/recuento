@@ -1,8 +1,7 @@
 import { and, eq, isNull } from 'drizzle-orm'
-import { createError } from 'h3'
 import { db } from '#db'
 import { events, voteOptions, votes } from '#db/schema'
-import { getDefaultApiErrorMessage } from './apiErrorMessages'
+import { apiError } from './apiErrors'
 
 export async function requireEventInAdminScope(eventId: string) {
   const [eventRecord] = await db
@@ -12,7 +11,7 @@ export async function requireEventInAdminScope(eventId: string) {
     .limit(1)
 
   if (!eventRecord) {
-    throw createError({ statusCode: 404, message: getDefaultApiErrorMessage('eventNotFound') })
+    throw apiError(404, 'eventNotFound')
   }
 
   return eventRecord
@@ -26,7 +25,7 @@ export async function requireVoteInAdminScope(eventId: string, voteId: string) {
     .limit(1)
 
   if (!voteRecord) {
-    throw createError({ statusCode: 404, message: getDefaultApiErrorMessage('voteNotFound') })
+    throw apiError(404, 'voteNotFound')
   }
 
   return voteRecord
@@ -48,7 +47,7 @@ export async function requireOptionInAdminScope(eventId: string, voteId: string,
     .limit(1)
 
   if (!optionRecord) {
-    throw createError({ statusCode: 404, message: getDefaultApiErrorMessage('optionNotFound') })
+    throw apiError(404, 'optionNotFound')
   }
 
   return optionRecord

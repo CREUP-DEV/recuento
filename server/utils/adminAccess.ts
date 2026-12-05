@@ -1,9 +1,8 @@
 import { logError } from './logger'
 import { and, desc, eq, inArray, sql } from 'drizzle-orm'
-import { createError } from 'h3'
 import { db } from '../db'
 import { accounts, adminAccess, sessions, users } from '../db/schema'
-import { getDefaultApiErrorMessage } from './apiErrorMessages'
+import { apiError } from './apiErrors'
 
 export interface AdminAccessListItem {
   id: string
@@ -122,10 +121,7 @@ export async function assertAdminAccessCanBeRevoked(
   const normalizedEmail = normalizeAdminEmail(entry.email)
 
   if (isEnvAdminEmail(normalizedEmail)) {
-    throw createError({
-      statusCode: 400,
-      message: getDefaultApiErrorMessage('adminAccessEnvProtected'),
-    })
+    throw apiError(400, 'adminAccessEnvProtected')
   }
 
   if (!entry.active || getEnvAdminEmails().length > 0) {
@@ -134,10 +130,7 @@ export async function assertAdminAccessCanBeRevoked(
 
   const activeDbAdminCount = await countActiveDatabaseAdmins(tx)
   if (activeDbAdminCount <= 1) {
-    throw createError({
-      statusCode: 400,
-      message: getDefaultApiErrorMessage('adminAccessLastActive'),
-    })
+    throw apiError(400, 'adminAccessLastActive')
   }
 }
 

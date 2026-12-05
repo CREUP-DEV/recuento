@@ -65,6 +65,8 @@ useSSEConnection({
       if (!data.eventId || data.eventId === eventId.value) refresh()
     }
   },
+  // A vote may have opened or closed while the stream was down.
+  onReconnect: () => void refresh(),
 })
 
 onMounted(async () => {

@@ -58,6 +58,14 @@ IMAGE_NAME=ghcr.io/creup-dev/recuento
 DOCKER_PLATFORM=linux/amd64
 APPLY_MIGRATIONS_ON_DEPLOY=true
 DEPLOY_IMAGE_RETENTION=2
+
+# Copia de la base de datos antes de migrar (ver "Rollback y copias")
+DEPLOY_DB_BACKUP=true
+DEPLOY_DB_BACKUP_DIR=backups/recuento
+DEPLOY_DB_BACKUP_RETENTION=10
+
+# Solo para desplegar a sabiendas con una votación abierta
+# DEPLOY_ALLOW_OPEN_VOTE=true
 ```
 
 Importante:
@@ -72,7 +80,7 @@ Importante:
 - Si NGINX corre como servicio del mismo Compose, deja `COMPOSE_NGINX_SERVICE` definido para recargarlo tras recrear la app. Esto evita que conserve DNS interno antiguo del contenedor recreado.
 - Si ya hiciste `docker login ghcr.io` en local, no pongas `GHCR_USERNAME` ni `GHCR_TOKEN` en `.env`.
 - `NUXT_SITE_URL` y la configuración de Umami se inyectan en el build local de Nuxt. Si solo las defines en el `.env` del VPS, la imagen ya saldrá sin esa configuración.
-- `DEPLOY_IMAGE_RETENTION` controla cuántas imágenes Docker de `IMAGE_NAME` se conservan en el VPS. Por defecto mantiene 2: la actual y la inmediatamente anterior para rollback. Usa `0` para desactivar la limpieza.
+- `DEPLOY_IMAGE_RETENTION` controla cuántas imágenes Docker de `IMAGE_NAME` se conservan en el VPS. Por defecto mantiene 2. La limpieza nunca borra la imagen en marcha ni la de `.recuento-previous-image` (el destino del rollback). Usa `0` para desactivarla.
 
 En el VPS:
 
@@ -168,14 +176,66 @@ bash ./deploy.sh
 
 El script:
 
-1. construye la imagen en local
-2. publica la imagen en GHCR usando la sesión actual de Docker o un login explícito si `GHCR_LOGIN=true`
-3. conecta por SSH
-4. hace `docker compose pull` solo del servicio app
-5. ejecuta migraciones si están activadas
-6. recrea solo el servicio app
-7. recarga NGINX si `COMPOSE_NGINX_SERVICE` existe en el Compose
-8. borra imágenes antiguas de `IMAGE_NAME` en el VPS, conservando `DEPLOY_IMAGE_RETENTION`
+1. comprueba en `NUXT_DEPLOY_SITE_URL/api/votes/active` (o `NUXT_SITE_URL` si la primera no está definida) que no haya una votación abierta (ver más abajo)
+2. construye la imagen en local
+3. publica la imagen en GHCR usando la sesión actual de Docker o un login explícito si `GHCR_LOGIN=true`
+4. vuelve a comprobar que no haya una votación abierta, porque el build tarda minutos
+5. conecta por SSH
+6. hace `docker compose pull` solo del servicio app
+7. si las migraciones están activadas: vuelca la base de datos (`DEPLOY_DB_BACKUP`) y después migra; si el volcado falla o sale vacío, no migra ni despliega
+8. apunta en `.recuento-previous-image` la imagen que estaba en marcha, fijada por su digest del registro (`…/recuento@sha256:…`) para que una etiqueta movida, como `:latest`, no apunte a la build nueva. Solo si estaba `healthy` (o no tiene healthcheck); si no, conserva el destino de rollback anterior, para que arreglar un despliegue fallido sin volver atrás no convierta la imagen rota en el destino
+9. recrea solo el servicio app y espera a que esté `healthy`
+10. recarga NGINX si `COMPOSE_NGINX_SERVICE` existe en el Compose
+11. borra imágenes antiguas de `IMAGE_NAME` en el VPS, conservando `DEPLOY_IMAGE_RETENTION`
+
+### Votación abierta
+
+Recrear el contenedor corta durante unos segundos todas las conexiones en directo (pantallas de la sala y proyector) y hace fallar los +1/-1 de la Mesa. Por eso `deploy.sh` consulta la votación activa del sitio público antes del build y otra vez justo antes de desplegar:
+
+- si hay una abierta y la terminal es interactiva, pregunta `[y/N]`; sin terminal (script, CI), termina con error. Un «sí» vale para las dos comprobaciones;
+- si no puede comprobarlo (la URL no es HTTPS, faltan `curl` o `node` en local, o el sitio no responde), hace lo mismo: pregunta o termina con error. La URL debe ser el origen público HTTPS; una barra final se ignora;
+- bajo WSL usa el `node.exe` de Windows si la distribución no tiene `node`;
+- `DEPLOY_ALLOW_OPEN_VOTE=true` se salta la comprobación;
+- solo ve votaciones visibles: una votación abierta pero oculta no se detecta.
+
+El rollback no hace esta comprobación: es para emergencias.
+
+## Rollback y copias
+
+Volver a la imagen que estaba en marcha antes del último despliegue:
+
+```bash
+bash ./deploy.sh --rollback
+```
+
+O a una etiqueta concreta (el SHA corto del commit) o a una referencia completa:
+
+```bash
+bash ./deploy.sh --rollback 4fa1da1
+bash ./deploy.sh --rollback ghcr.io/creup-dev/recuento:4fa1da1
+```
+
+El rollback no construye nada: usa esa imagen si sigue en el VPS, así que funciona aunque GHCR no responda; si ya no está (por ejemplo, la borró la limpieza de `DEPLOY_IMAGE_RETENTION`), la descarga, y entonces sí necesita GHCR y credenciales válidas. Después recrea solo el servicio app, espera a que esté `healthy`, la persiste en `RECUENTO_IMAGE` y recarga NGINX. Si un despliegue no llega a `healthy`, el propio script indica el comando de rollback.
+
+**El rollback no revierte migraciones.** Una imagen anterior solo funciona si las migraciones aplicadas después son compatibles hacia atrás (columnas o tablas nuevas, nunca renombrados ni borrados). Si no lo son, restaura la copia previa.
+
+Cada despliegue que migra vuelca antes la base de datos con `pg_dump --format=custom` en `COMPOSE_DIR/DEPLOY_DB_BACKUP_DIR` (por defecto `backups/recuento/recuento-<fecha UTC>-before-<tag>.dump`, con permisos `600`). Se conservan las `DEPLOY_DB_BACKUP_RETENTION` más recientes (`0` las conserva todas). Usa la `DATABASE_URL` de la propia app y el `pg_dump` del servicio `COMPOSE_POSTGRES_SERVICE`; la contraseña pasa por un `.pgpass` temporal dentro del contenedor, nunca por la línea de comandos (visible con `ps` en el VPS). Si el volcado falla o sale vacío, no migra ni despliega. Con PostgreSQL externo (sin ese servicio) avisa y migra sin copia, así que haz tú la copia antes de migraciones arriesgadas. `DEPLOY_DB_BACKUP=false` la desactiva.
+
+Restaurar una copia (sustituye el contenido de la base de datos de Recuento; para la app antes y vuelve a arrancarla después):
+
+```bash
+cd /ruta/del/compose
+docker compose stop app
+# 1. Vacía la base de datos de Recuento, también lo que crearon migraciones posteriores a la copia
+docker compose exec -T postgres psql -U usuario -d recuento --no-password -v ON_ERROR_STOP=1 -c "BEGIN; DROP SCHEMA IF EXISTS drizzle CASCADE; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public; COMMIT;"
+# 2. Restaura todo o nada
+docker compose exec -T postgres pg_restore --single-transaction --exit-on-error --no-owner --no-password -U usuario -d recuento < backups/recuento/recuento-<fecha>-before-<tag>.dump
+docker compose up -d --no-deps app
+```
+
+`usuario` y `recuento` son el usuario y la base de datos de la `DATABASE_URL` de Recuento, y `app` y `postgres` los servicios de tu Compose.
+
+No uses `pg_restore --clean`: solo borra los objetos que están en la copia, así que las tablas, tipos o secuencias que creó una migración posterior sobreviven, una clave foránea hacia una tabla de la copia hace fallar su borrado, y `drizzle.__drizzle_migrations` vuelve atrás, de modo que el siguiente despliegue falla con `already exists`. Por eso el paso 1 vacía los esquemas `public` y `drizzle` y el paso 2 restaura sin `--clean`. `--single-transaction` hace que la restauración sea todo o nada: si `pg_restore` termina con error, la base de datos queda vacía; no arranques la app, corrige el problema y repite los dos pasos. Si el paso 1 falla por permisos, no se ha borrado nada: ejecútalo como el dueño de la base de datos de Recuento. No hace falta contraseña: la imagen oficial de PostgreSQL confía en las conexiones por el socket local, así que la contraseña no aparece en la línea de comandos. Si tu `pg_hba.conf` la pide también en local, pásala por un `.pgpass` temporal en la entrada estándar, como hace `deploy.sh`. No restaures como el superusuario del PostgreSQL compartido (`POSTGRES_USER`): con `--no-owner`, las tablas quedarían a su nombre y la app podría perder el acceso.
 
 ## Verificar
 

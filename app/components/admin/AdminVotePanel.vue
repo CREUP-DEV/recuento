@@ -18,6 +18,7 @@ interface VoteOption {
   label: string
   color: string | null
   count: number
+  version?: number
   shortcut: string | null
   canWin: boolean
 }
@@ -51,30 +52,187 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const toast = useToast()
+const { getApiErrorDescription } = useApiErrorMessage()
 const localePath = useLocalePath()
 const { copy } = useClipboard()
 const { launchConfetti } = useConfetti()
 
 // ─── Optimistic counts ────────────────────────────────────────────────────────
-// Stores count overrides applied before the server confirms, keyed by option ID.
-// Cleared on structural changes (add/delete/reorder) via emit('refresh').
+// The server count is the truth; useOptimisticCounts shows each click at once
+// and keeps the newest confirmed count per option by version, so neither a
+// late response nor an older snapshot (refresh, SSE) can move a count back.
+// SSE count updates only exist for visible votes: on a hidden vote the
+// responses are what bring the panel in line with the database.
 
-const localCounts = ref<Record<string, number>>({})
-const voteHistory = ref<string[]>([])
-const redoHistory = ref<string[]>([])
+type CountAction = 'increment' | 'decrement' | 'set-count'
+// 'skipped': the request was never sent because the click it compensates for
+// was not stored, or a later set-count or open/close made it obsolete (see
+// sendCountChange's `after`). 'unknown': no HTTP response (timeout, dropped
+// connection), so the server may still have stored it.
+type CountOutcome = 'ok' | 'failed' | 'unknown' | 'stale' | 'skipped'
+
+// One stored (or in-flight) click. History entries are compared by identity,
+// never by option id, and `settled` lets an undo wait for its click.
+interface HistoryEntry {
+  optionId: string
+  settled: Promise<CountOutcome>
+}
+
+const counts = useOptimisticCounts(() => props.vote.options)
+const voteHistory = ref<HistoryEntry[]>([])
+const redoHistory = ref<HistoryEntry[]>([])
+// Bumped whenever a new action invalidates the redo stack, so a redo that
+// fails later does not bring its entry back.
+let redoEpoch = 0
+
+function clearRedoHistory() {
+  redoEpoch++
+  redoHistory.value = []
+}
+
+function clearHistory() {
+  voteHistory.value = []
+  clearRedoHistory()
+}
+
+// An undo waits for its click before it is sent. By then a set-count on the
+// same option or an open/close of the vote may have happened, and a decrement
+// landing after it would change the count the operator set or the closed
+// result: the undo is dropped instead.
+let roundEpoch = 0
+const setCountEpochs = new Map<string, number>()
+
+function undoEpoch(optionId: string) {
+  return `${roundEpoch}:${setCountEpochs.get(optionId) ?? 0}`
+}
+
+function historyEntry(optionId: string, settled: Promise<CountOutcome>): HistoryEntry {
+  return markRaw({ optionId, settled })
+}
+
+function removeHistoryEntry(list: Ref<HistoryEntry[]>, entry: HistoryEntry) {
+  const index = list.value.indexOf(entry)
+  if (index !== -1) list.value.splice(index, 1)
+  return index
+}
 
 const displayOptions = computed<VoteOption[]>(() =>
   props.vote.options.map((o, index) => ({
     ...o,
     shortcut: getVoteShortcut(index),
-    count: localCounts.value[o.id] ?? o.count,
+    count: counts.displayedCount(o),
   }))
 )
+
+function getDisplayedCount(optionId: string) {
+  return displayOptions.value.find((option) => option.id === optionId)?.count ?? null
+}
+
+// Once an option has nothing in flight, hand its newest confirmed count to the
+// page so everything reading the vote (closed list, winners) agrees.
+function syncConfirmedCount(optionId: string) {
+  if (counts.hasPending(optionId)) return
+  const option = props.vote.options.find((entry) => entry.id === optionId)
+  const newer = option ? counts.newerThan(option) : null
+  if (newer) emit('update-option', optionId, { count: newer.count, version: newer.version })
+}
+
+// Without a timeout a request stuck on a half-open connection would freeze the
+// option's burst (and hide every newer count) until the browser gives up.
+const COUNT_REQUEST_TIMEOUT_MS = 10_000
+// The server gives up on a request after its pool wait (30 s) plus its
+// statement_timeout (30 s): by then a click without an answer is stored or not.
+const COUNT_SETTLE_RECHECK_MS = 65_000
+const COUNT_CHANGE_SKIPPED = Symbol('count-change-skipped')
+let settleRecheckTimer: ReturnType<typeof setTimeout> | null = null
+
+// A $fetch error without an HTTP response: the request may still have reached
+// the server and been stored.
+function hasNoResponse(error: unknown) {
+  if (typeof error !== 'object' || error === null) return false
+  const details = error as { response?: unknown; statusCode?: unknown }
+  return !details.response && !details.statusCode
+}
+
+function scheduleSettleRecheck() {
+  if (settleRecheckTimer) clearTimeout(settleRecheckTimer)
+  settleRecheckTimer = setTimeout(() => {
+    settleRecheckTimer = null
+    emit('refresh')
+  }, COUNT_SETTLE_RECHECK_MS)
+}
+
+onBeforeUnmount(() => {
+  if (settleRecheckTimer) clearTimeout(settleRecheckTimer)
+})
+
+// Applies `delta` at once and sends the request. 'failed' means the server did
+// not store it (the click is rolled back and the event reloaded); 'unknown'
+// means no answer came, so it is rolled back on screen but may be stored (the
+// event is reloaded now and again once the server must have finished); 'stale'
+// means it settled after the vote was closed or reopened and must not touch the
+// current history. With `after`, the request waits for that earlier click and
+// is not sent ('skipped', rolled back silently) unless the click was stored and
+// `epoch` still matches undoEpoch().
+async function sendCountChange(
+  optionId: string,
+  action: CountAction,
+  delta: number,
+  options: { body?: { count: number }; after?: Promise<CountOutcome>; epoch?: string } = {}
+): Promise<CountOutcome> {
+  const result = await counts.change(optionId, delta, async () => {
+    if (options.after && (await options.after) !== 'ok') throw COUNT_CHANGE_SKIPPED
+    if (options.epoch !== undefined && options.epoch !== undoEpoch(optionId)) {
+      throw COUNT_CHANGE_SKIPPED
+    }
+    const res = await $fetch<{ data: { count: number; version: number } | null }>(
+      `/api/admin/events/${props.eventId}/votes/${props.vote.id}/options/${optionId}/${action}`,
+      action === 'set-count'
+        ? { method: 'POST', body: options.body, timeout: COUNT_REQUEST_TIMEOUT_MS }
+        : {
+            method: 'POST',
+            headers: { 'x-request-id': crypto.randomUUID() },
+            timeout: COUNT_REQUEST_TIMEOUT_MS,
+          }
+    )
+    return res?.data
+  })
+
+  if (result.status === 'ok') {
+    syncConfirmedCount(optionId)
+    return 'ok'
+  }
+  // The earlier click already reported its own failure.
+  if (result.error === COUNT_CHANGE_SKIPPED) {
+    return result.status === 'stale' ? 'stale' : 'skipped'
+  }
+  if (result.status === 'failed' && hasNoResponse(result.error)) {
+    emit('refresh')
+    // A late commit must show up even on a hidden vote (no SSE count updates).
+    scheduleSettleRecheck()
+    toast.add({
+      title: t('admin.toasts.countUncertain'),
+      description: t('admin.toasts.countUncertainDescription'),
+      color: 'warning',
+    })
+    return 'unknown'
+  }
+  if (result.status === 'failed') emit('refresh')
+  if (result.error !== undefined) {
+    // The click was not stored, even if the vote has closed since.
+    toast.add({
+      title: t('common.error'),
+      description: getApiErrorDescription(result.error),
+      color: 'error',
+    })
+  }
+  return result.status
+}
 
 const winnerIds = computed(() => {
   if (props.vote.open) return new Set<string>()
   return calculateWinners(
-    props.vote.options.map((o) => ({ id: o.id, count: o.count, canWin: o.canWin })),
+    displayOptions.value.map((o) => ({ id: o.id, count: o.count, canWin: o.canWin })),
     props.vote.minimumVotes,
     props.vote.maxWinners
   ).winnerIds
@@ -84,7 +242,7 @@ function getThresholdReached(option: VoteOption) {
   return (
     props.vote.minimumVotes !== null &&
     option.canWin &&
-    (localCounts.value[option.id] ?? option.count) >= props.vote.minimumVotes
+    (getDisplayedCount(option.id) ?? option.count) >= props.vote.minimumVotes
   )
 }
 const totalVotes = computed(() =>
@@ -135,27 +293,24 @@ watch(
   { immediate: true }
 )
 
-// Keep local counts in sync when options are added/removed externally
+// Drop history for options removed elsewhere.
 watch(
   () => props.vote.options.map((o) => o.id).join(','),
   () => {
     const validIds = new Set(props.vote.options.map((o) => o.id))
-    localCounts.value = Object.fromEntries(
-      Object.entries(localCounts.value).filter(([id]) => validIds.has(id))
-    )
-    voteHistory.value = voteHistory.value.filter((id) => validIds.has(id))
-    redoHistory.value = redoHistory.value.filter((id) => validIds.has(id))
+    voteHistory.value = voteHistory.value.filter((entry) => validIds.has(entry.optionId))
+    redoHistory.value = redoHistory.value.filter((entry) => validIds.has(entry.optionId))
   }
 )
 
-// Clear local overrides when the vote transitions from open to closed
+// A closed vote takes no more counts: forget what was in flight and the history.
 watch(
   () => props.vote.open,
   (open) => {
     if (!open) {
-      localCounts.value = {}
-      voteHistory.value = []
-      redoHistory.value = []
+      roundEpoch++
+      counts.reset()
+      clearHistory()
     }
   }
 )
@@ -178,6 +333,8 @@ async function toggleOpen() {
   if (isTogglingOpen.value) return
   const action = props.vote.open ? 'close' : 'open'
   isTogglingOpen.value = true
+  // An undo still waiting for its click must not land after the open/close.
+  roundEpoch++
   try {
     const res = await $fetch<{ data: { winnerIds?: string[] } }>(
       `/api/admin/events/${props.eventId}/votes/${props.vote.id}/${action}`,
@@ -191,16 +348,17 @@ async function toggleOpen() {
     if (action === 'close' && props.vote.confettiEnabled && res.data.winnerIds?.length) {
       launchConfetti()
     }
-    localCounts.value = {}
-    voteHistory.value = []
-    redoHistory.value = []
+    counts.reset()
+    clearHistory()
     emit('refresh', action === 'open' ? props.vote.id : undefined)
   } catch (err: unknown) {
-    const apiErr = err as {
-      data?: { openVoteId?: string; openEventId?: string; openVoteName?: string }
-    }
-    const openEventId = apiErr.data?.openEventId
-    const openVoteName = apiErr.data?.openVoteName
+    // The conflict details sit in the h3 error's `data` (server/api/admin/
+    // events/[id]/votes/[voteId]/open.post.ts), one level inside the body.
+    const { data: errorData } = getApiErrorDetails(err)
+    const openEventId =
+      typeof errorData.openEventId === 'string' ? errorData.openEventId : undefined
+    const openVoteName =
+      typeof errorData.openVoteName === 'string' ? errorData.openVoteName : undefined
     if (openEventId) {
       toast.add({
         title: t('admin.toasts.openVoteBlocked'),
@@ -215,10 +373,14 @@ async function toggleOpen() {
           },
         ],
       })
+      umTrackEvent('vote_open_conflict', { voteId: props.vote.id })
     } else {
-      toast.add({ title: t('common.error'), color: 'error' })
+      toast.add({
+        title: t('common.error'),
+        description: getApiErrorDescription(err),
+        color: 'error',
+      })
     }
-    umTrackEvent('vote_open_conflict', { voteId: props.vote.id })
   } finally {
     isTogglingOpen.value = false
   }
@@ -232,9 +394,13 @@ async function toggleVisibility() {
       method: 'PATCH',
       body: { visible: newVisible },
     })
-  } catch {
+  } catch (error) {
     emit('update-vote', { visible: !newVisible })
-    toast.add({ title: t('admin.toasts.voteVisibilityError'), color: 'error' })
+    toast.add({
+      title: t('admin.toasts.voteVisibilityError'),
+      description: getApiErrorDescription(error),
+      color: 'error',
+    })
   }
 }
 
@@ -244,8 +410,12 @@ async function deleteVote() {
     await $fetch(`/api/admin/events/${props.eventId}/votes/${props.vote.id}`, { method: 'DELETE' })
     toast.add({ title: t('admin.toasts.voteDeleted'), color: 'success' })
     emit('refresh')
-  } catch {
-    toast.add({ title: t('admin.toasts.voteDeleteError'), color: 'error' })
+  } catch (error) {
+    toast.add({
+      title: t('admin.toasts.voteDeleteError'),
+      description: getApiErrorDescription(error),
+      color: 'error',
+    })
   }
 }
 
@@ -253,40 +423,21 @@ async function deleteVote() {
 
 const pendingDeleteOptionId = ref<string | null>(null)
 
-function removeLastHistoryEntry(optionId: string) {
-  const index = voteHistory.value.lastIndexOf(optionId)
-
-  if (index === -1) {
-    return -1
-  }
-
-  voteHistory.value.splice(index, 1)
-
-  return index
-}
-
 async function incrementOption(optionId: string) {
   if (!props.vote.open) {
     return
   }
 
-  const current = displayOptions.value.find((o) => o.id === optionId)
-  if (current) {
-    localCounts.value[optionId] = (localCounts.value[optionId] ?? current.count) + 1
-    voteHistory.value.push(optionId)
-    redoHistory.value = []
-  }
+  if (getDisplayedCount(optionId) === null) return
 
-  try {
-    await $fetch(
-      `/api/admin/events/${props.eventId}/votes/${props.vote.id}/options/${optionId}/increment`,
-      { method: 'POST', headers: { 'x-request-id': crypto.randomUUID() } }
-    )
-  } catch {
-    removeLastHistoryEntry(optionId)
-    localCounts.value = {}
-    emit('refresh')
-    toast.add({ title: t('common.error'), color: 'error' })
+  const entry = historyEntry(optionId, sendCountChange(optionId, 'increment', 1))
+  voteHistory.value.push(entry)
+  clearRedoHistory()
+
+  const outcome = await entry.settled
+  if (outcome === 'failed' || outcome === 'unknown') {
+    // Wherever the entry is now: an undo may have moved it to the redo stack.
+    if (removeHistoryEntry(voteHistory, entry) === -1) removeHistoryEntry(redoHistory, entry)
     umTrackEvent('vote_increment_failed', { voteId: props.vote.id, optionId })
   }
 }
@@ -301,24 +452,13 @@ async function decrementOption(optionId: string) {
     return
   }
 
-  const current = displayOptions.value.find((o) => o.id === optionId)
-  if (!current || current.count <= 0) {
+  const current = getDisplayedCount(optionId)
+  if (current === null || current <= 0) {
     return
   }
 
-  localCounts.value[optionId] = Math.max(0, (localCounts.value[optionId] ?? current.count) - 1)
-  redoHistory.value = []
-
-  try {
-    await $fetch(
-      `/api/admin/events/${props.eventId}/votes/${props.vote.id}/options/${optionId}/decrement`,
-      { method: 'POST', headers: { 'x-request-id': crypto.randomUUID() } }
-    )
-  } catch {
-    localCounts.value = {}
-    emit('refresh')
-    toast.add({ title: t('common.error'), color: 'error' })
-  }
+  clearRedoHistory()
+  await sendCountChange(optionId, 'decrement', -1)
 }
 
 function decrementAndFlash(optionId: string) {
@@ -333,33 +473,36 @@ function undoLastVote() {
     return null
   }
 
-  const optionId = voteHistory.value.at(-1)
+  const entry = voteHistory.value.at(-1)
 
-  if (!optionId) {
-    return null
-  }
-
-  const current = displayOptions.value.find((option) => option.id === optionId)
-
-  if (!current || current.count <= 0) {
-    voteHistory.value.pop()
+  if (!entry) {
     return null
   }
 
   voteHistory.value.pop()
-  localCounts.value[optionId] = Math.max(0, (localCounts.value[optionId] ?? current.count) - 1)
-  redoHistory.value.push(optionId)
+  const current = getDisplayedCount(entry.optionId)
 
-  void $fetch(
-    `/api/admin/events/${props.eventId}/votes/${props.vote.id}/options/${optionId}/decrement`,
-    { method: 'POST', headers: { 'x-request-id': crypto.randomUUID() } }
-  ).catch(() => {
-    localCounts.value = {}
-    emit('refresh')
-    toast.add({ title: t('common.error'), color: 'error' })
+  if (current === null || current <= 0) {
+    return null
+  }
+
+  redoHistory.value.push(entry)
+  // Only undo a click that was really stored: the decrement waits for it.
+  void sendCountChange(entry.optionId, 'decrement', -1, {
+    after: entry.settled,
+    epoch: undoEpoch(entry.optionId),
+  }).then((outcome) => {
+    // Not sent, or maybe stored: never offer it again either way.
+    if (outcome === 'skipped' || outcome === 'unknown') {
+      removeHistoryEntry(redoHistory, entry)
+      return
+    }
+    // The vote is still stored: it can still be undone, not redone.
+    if (outcome !== 'failed') return
+    if (removeHistoryEntry(redoHistory, entry) !== -1) voteHistory.value.push(entry)
   })
 
-  return optionId
+  return entry.optionId
 }
 
 function triggerUndo() {
@@ -375,33 +518,32 @@ function redoLastVote() {
     return null
   }
 
-  const optionId = redoHistory.value.at(-1)
+  const undone = redoHistory.value.at(-1)
 
-  if (!optionId) {
-    return null
-  }
-
-  const current = displayOptions.value.find((option) => option.id === optionId)
-
-  if (!current) {
-    redoHistory.value.pop()
+  if (!undone) {
     return null
   }
 
   redoHistory.value.pop()
-  localCounts.value[optionId] = (localCounts.value[optionId] ?? current.count) + 1
-  voteHistory.value.push(optionId)
 
-  void $fetch(
-    `/api/admin/events/${props.eventId}/votes/${props.vote.id}/options/${optionId}/increment`,
-    { method: 'POST', headers: { 'x-request-id': crypto.randomUUID() } }
-  ).catch(() => {
-    localCounts.value = {}
-    emit('refresh')
-    toast.add({ title: t('common.error'), color: 'error' })
+  if (getDisplayedCount(undone.optionId) === null) {
+    return null
+  }
+
+  const entry = historyEntry(undone.optionId, sendCountChange(undone.optionId, 'increment', 1))
+  const epoch = redoEpoch
+  voteHistory.value.push(entry)
+  void entry.settled.then((outcome) => {
+    if (outcome !== 'failed' && outcome !== 'unknown') return
+    // An undo pressed meanwhile may have moved the entry to the redo stack.
+    const found =
+      removeHistoryEntry(voteHistory, entry) !== -1 || removeHistoryEntry(redoHistory, entry) !== -1
+    // Not stored: it can still be redone, unless a newer action cleared the
+    // redo stack. Maybe stored ('unknown'): never offer it again.
+    if (outcome === 'failed' && found && epoch === redoEpoch) redoHistory.value.push(undone)
   })
 
-  return optionId
+  return entry.optionId
 }
 
 function triggerRedo() {
@@ -433,20 +575,14 @@ async function setOptionCount(optionId: string, count: number) {
     return
   }
 
-  localCounts.value[optionId] = count
-  voteHistory.value = []
-  redoHistory.value = []
+  const current = getDisplayedCount(optionId)
+  if (current === null) return
+
+  clearHistory()
+  // A waiting undo on this option must not land after the count set here.
+  setCountEpochs.set(optionId, (setCountEpochs.get(optionId) ?? 0) + 1)
   toast.add({ title: t('admin.toasts.historyCleared'), color: 'neutral', duration: 2000 })
-  try {
-    await $fetch(
-      `/api/admin/events/${props.eventId}/votes/${props.vote.id}/options/${optionId}/set-count`,
-      { method: 'POST', body: { count } }
-    )
-  } catch {
-    localCounts.value = {}
-    emit('refresh')
-    toast.add({ title: t('common.error'), color: 'error' })
-  }
+  await sendCountChange(optionId, 'set-count', count - current, { body: { count } })
 }
 
 async function updateOptionColor(optionId: string, color: string | null) {
@@ -459,8 +595,12 @@ async function updateOptionColor(optionId: string, color: string | null) {
       option.id === optionId ? { ...option, color } : option
     )
     emit('update-option', optionId, { color })
-  } catch {
-    toast.add({ title: t('admin.toasts.colorError'), color: 'error' })
+  } catch (error) {
+    toast.add({
+      title: t('admin.toasts.colorError'),
+      description: getApiErrorDescription(error),
+      color: 'error',
+    })
   }
 }
 
@@ -471,11 +611,14 @@ async function executeDeleteOption() {
       `/api/admin/events/${props.eventId}/votes/${props.vote.id}/options/${pendingDeleteOptionId.value}`,
       { method: 'DELETE' }
     )
-    voteHistory.value = []
-    redoHistory.value = []
+    clearHistory()
     emit('refresh')
-  } catch {
-    toast.add({ title: t('admin.toasts.optionDeleteError'), color: 'error' })
+  } catch (error) {
+    toast.add({
+      title: t('admin.toasts.optionDeleteError'),
+      description: getApiErrorDescription(error),
+      color: 'error',
+    })
   } finally {
     pendingDeleteOptionId.value = null
   }
@@ -490,8 +633,7 @@ async function persistOptionOrder(orderedIds: string[], colorOverrides?: Record<
         ...(colorOverrides && Object.keys(colorOverrides).length > 0 ? { colorOverrides } : {}),
       },
     })
-    voteHistory.value = []
-    redoHistory.value = []
+    clearHistory()
     emit('update-vote', {
       options: sortableOptions.value.map((option) => ({ ...option })),
     })
@@ -625,9 +767,13 @@ async function updateConfettiSetting(value: boolean) {
       body: { confettiEnabled: value },
     })
     emit('update-vote', { confettiEnabled: value })
-  } catch {
+  } catch (error) {
     confettiToggle.value = !value
-    toast.add({ title: t('admin.toasts.voteSettingsError'), color: 'error' })
+    toast.add({
+      title: t('admin.toasts.voteSettingsError'),
+      description: getApiErrorDescription(error),
+      color: 'error',
+    })
   }
 }
 
@@ -644,8 +790,12 @@ async function updateVoteSettings(field: 'minimumVotes' | 'maxWinners', rawValue
     })
     emit('update-vote', { [field]: parsed })
     toast.add({ title: t('admin.toasts.voteSettingsUpdated'), color: 'success' })
-  } catch {
-    toast.add({ title: t('admin.toasts.voteSettingsError'), color: 'error' })
+  } catch (error) {
+    toast.add({
+      title: t('admin.toasts.voteSettingsError'),
+      description: getApiErrorDescription(error),
+      color: 'error',
+    })
   }
 }
 
@@ -664,9 +814,13 @@ async function updateVoteSlug() {
     emit('update-vote', { slug: response.data.slug })
     settingsSlug.value = response.data.slug
     toast.add({ title: t('admin.toasts.voteSettingsUpdated'), color: 'success' })
-  } catch {
+  } catch (error) {
     settingsSlug.value = props.vote.slug
-    toast.add({ title: t('admin.toasts.voteSettingsError'), color: 'error' })
+    toast.add({
+      title: t('admin.toasts.voteSettingsError'),
+      description: getApiErrorDescription(error),
+      color: 'error',
+    })
   }
 }
 
@@ -679,8 +833,12 @@ async function updateOptionCanWin(optionId: string, canWin: boolean) {
     emit('update-option', optionId, { canWin })
     const opt = sortableOptions.value.find((o) => o.id === optionId)
     if (opt) opt.canWin = canWin
-  } catch {
-    toast.add({ title: t('admin.toasts.canWinError'), color: 'error' })
+  } catch (error) {
+    toast.add({
+      title: t('admin.toasts.canWinError'),
+      description: getApiErrorDescription(error),
+      color: 'error',
+    })
   }
 }
 
@@ -700,11 +858,14 @@ async function addOptionWithLabel(label: string) {
       body: { label: trimmedLabel },
     })
     newOptionLabel.value = ''
-    voteHistory.value = []
-    redoHistory.value = []
+    clearHistory()
     emit('refresh')
-  } catch {
-    toast.add({ title: t('admin.toasts.optionAddError'), color: 'error' })
+  } catch (error) {
+    toast.add({
+      title: t('admin.toasts.optionAddError'),
+      description: getApiErrorDescription(error),
+      color: 'error',
+    })
   }
 }
 

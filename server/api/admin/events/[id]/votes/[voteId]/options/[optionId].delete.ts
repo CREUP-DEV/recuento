@@ -11,17 +11,14 @@ export default defineEventHandler(async (event) => {
   const optionId = getRouterParam(event, 'optionId')
   const voteId = getRouterParam(event, 'voteId')
   if (!eventId || !optionId || !voteId) {
-    throw createError({ statusCode: 400, message: getApiErrorMessage(event, 'requiredIds') })
+    throw apiError(400, 'requiredIds')
   }
 
   const vote = await requireVoteInAdminScope(eventId, voteId)
   await requireOptionInAdminScope(eventId, voteId, optionId)
 
   if (vote.open) {
-    throw createError({
-      statusCode: 409,
-      message: getApiErrorMessage(event, 'optionChangeWhileOpen'),
-    })
+    throw apiError(409, 'optionChangeWhileOpen')
   }
 
   const deleted = await db.transaction(async (tx) => {
@@ -51,7 +48,7 @@ export default defineEventHandler(async (event) => {
   })
 
   if (!deleted) {
-    throw createError({ statusCode: 404, message: getApiErrorMessage(event, 'optionNotFound') })
+    throw apiError(404, 'optionNotFound')
   }
 
   emitContentChanged({ type: 'content-changed', scope: 'options', eventId, voteId })

@@ -21,6 +21,7 @@ export function toPublicVoteOption(option: VoteOptionRow) {
     label: option.label,
     color: option.color,
     count: option.count,
+    version: option.version,
     canWin: option.canWin,
   }
 }

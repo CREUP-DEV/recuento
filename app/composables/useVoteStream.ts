@@ -12,6 +12,22 @@ export interface VoteStreamVoteResponse {
 
 export type VoteStreamOption = VoteCountUpdateEvent['options'][number]
 
+// Snapshots (SSE updates and reloads) can arrive out of order: keep the newer
+// count per option. A row without a version (an older server) is the truth.
+function mergeOptionsByVersion(
+  previous: VoteStreamOption[],
+  next: VoteStreamOption[]
+): VoteStreamOption[] {
+  const known = new Map(previous.map((option) => [option.id, option]))
+  return next.map((option) => {
+    if (typeof option.version !== 'number') return option
+    const current = known.get(option.id)
+    return current && typeof current.version === 'number' && current.version > option.version
+      ? { ...option, count: current.count, version: current.version }
+      : option
+  })
+}
+
 export function useVoteStream(voteId?: MaybeRef<string | null>, eventId?: MaybeRef<string | null>) {
   const options = ref<VoteStreamOption[]>([])
   const minimumVotes = ref<number | null>(null)
@@ -29,7 +45,7 @@ export function useVoteStream(voteId?: MaybeRef<string | null>, eventId?: MaybeR
       const res = await $fetch<VoteStreamVoteResponse>(
         `/api/events/${eventIdValue}/votes/${voteIdValue}`
       )
-      options.value = res.data.options
+      options.value = mergeOptionsByVersion(options.value, res.data.options)
       minimumVotes.value = res.data.minimumVotes ?? null
       maxWinners.value = res.data.maxWinners ?? null
       confettiEnabled.value = res.data.confettiEnabled
@@ -38,7 +54,7 @@ export function useVoteStream(voteId?: MaybeRef<string | null>, eventId?: MaybeR
     }
   }
 
-  const { isConnected, reconnect } = useSSEConnection({
+  const { isConnected, connectionState, reconnect } = useSSEConnection({
     url: () => {
       const voteIdValue = unref(voteId)
       return voteIdValue
@@ -58,7 +74,7 @@ export function useVoteStream(voteId?: MaybeRef<string | null>, eventId?: MaybeR
         const d = data as VoteCountUpdateEvent
         if (!Array.isArray(d.options)) return
         lastEvent.value = d
-        options.value = d.options
+        options.value = mergeOptionsByVersion(options.value, d.options)
         minimumVotes.value = d.minimumVotes ?? null
         maxWinners.value = d.maxWinners ?? null
         confettiEnabled.value = d.confettiEnabled ?? true
@@ -71,6 +87,9 @@ export function useVoteStream(voteId?: MaybeRef<string | null>, eventId?: MaybeR
         const d = data as SSEEvent & { winnerIds?: unknown }
         lastEvent.value = data as SSEEvent
         winnerIds.value = Array.isArray(d.winnerIds) ? (d.winnerIds as string[]) : []
+        // The final tally next to the winners must not depend on the last
+        // debounced count update having arrived.
+        refetchVoteData()
       } else if (type === 'content-changed') {
         lastEvent.value = data as SSEEvent
         refetchVoteData()
@@ -85,6 +104,7 @@ export function useVoteStream(voteId?: MaybeRef<string | null>, eventId?: MaybeR
     confettiEnabled,
     winnerIds,
     isConnected,
+    connectionState,
     isHidden,
     lastEvent,
     reconnect,

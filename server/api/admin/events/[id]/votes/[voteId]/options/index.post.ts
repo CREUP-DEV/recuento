@@ -9,18 +9,13 @@ import { createOptionSchema } from '#validation/options'
 export default defineEventHandler(async (event) => {
   const eventId = getRouterParam(event, 'id')
   const voteId = getRouterParam(event, 'voteId')
-  if (!eventId || !voteId)
-    throw createError({ statusCode: 400, message: getApiErrorMessage(event, 'requiredIds') })
+  if (!eventId || !voteId) throw apiError(400, 'requiredIds')
 
-  const body = await readBody(event)
-  const data = createOptionSchema.parse(body)
+  const data = await readValidatedJsonBody(event, createOptionSchema)
   const vote = await requireVoteInAdminScope(eventId, voteId)
 
   if (vote.open) {
-    throw createError({
-      statusCode: 409,
-      message: getApiErrorMessage(event, 'optionChangeWhileOpen'),
-    })
+    throw apiError(409, 'optionChangeWhileOpen')
   }
 
   const created = await db.transaction(async (tx) => {
@@ -34,10 +29,7 @@ export default defineEventHandler(async (event) => {
       .where(and(eq(voteOptions.voteId, voteId), isNull(voteOptions.deletedAt)))
 
     if (data.shortcut && existingOptions.some((option) => option.shortcut === data.shortcut)) {
-      throw createError({
-        statusCode: 409,
-        message: getApiErrorMessage(event, 'duplicateAccessShortcut'),
-      })
+      throw apiError(409, 'duplicateAccessShortcut')
     }
 
     const nextOrder =

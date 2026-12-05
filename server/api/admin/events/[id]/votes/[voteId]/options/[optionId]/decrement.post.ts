@@ -9,7 +9,7 @@ export default defineEventHandler(async (event) => {
   const optionId = getRouterParam(event, 'optionId')
   const voteId = getRouterParam(event, 'voteId')
   if (!eventId || !optionId || !voteId) {
-    throw createError({ statusCode: 400, message: getApiErrorMessage(event, 'requiredIds') })
+    throw apiError(400, 'requiredIds')
   }
 
   const nonce = getRequestHeader(event, 'x-request-id')
@@ -19,7 +19,10 @@ export default defineEventHandler(async (event) => {
 
   const [updated] = await db
     .update(voteOptions)
-    .set({ count: sql`GREATEST(${voteOptions.count} - 1, 0)` })
+    .set({
+      count: sql`GREATEST(${voteOptions.count} - 1, 0)`,
+      version: sql`${voteOptions.version} + 1`,
+    })
     .where(
       and(
         eq(voteOptions.id, optionId),
@@ -39,16 +42,16 @@ export default defineEventHandler(async (event) => {
                 isNull(events.deletedAt)
               )
             )
+            // Close updates this row: the share lock makes it wait for counts
+            // in flight, and a count that starts after it sees open = false.
+            .for('share', { of: votes })
         )
       )
     )
     .returning()
 
   if (!updated) {
-    throw createError({
-      statusCode: 409,
-      message: getApiErrorMessage(event, 'voteNotOpenOrOptionMissing'),
-    })
+    throw apiError(409, 'voteNotOpenOrOptionMissing')
   }
 
   emitVoteCountUpdate(voteId)

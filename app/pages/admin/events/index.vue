@@ -6,6 +6,7 @@ definePageMeta({
 const { t } = useI18n()
 const localePath = useLocalePath()
 const toast = useToast()
+const { getApiErrorDescription } = useApiErrorMessage()
 const { formatDateShort } = useLocaleFormatting()
 
 const { data: eventsData, refresh } = await useFetch('/api/admin/events')
@@ -28,8 +29,12 @@ async function deleteEvent() {
     showDeleteModal.value = false
     eventToDelete.value = null
     await refresh()
-  } catch {
-    toast.add({ title: t('admin.toasts.eventDeleteError'), color: 'error' })
+  } catch (error) {
+    toast.add({
+      title: t('admin.toasts.eventDeleteError'),
+      description: getApiErrorDescription(error),
+      color: 'error',
+    })
   }
 }
 
@@ -42,10 +47,11 @@ async function toggleVisibility(ev: { id: string; visible: boolean }) {
       method: 'PATCH',
       body: { visible: newVisible },
     })
-  } catch {
+  } catch (error) {
     if (entry) entry.visible = ev.visible
     toast.add({
       title: t('admin.toasts.visibilityError'),
+      description: getApiErrorDescription(error),
       color: 'error',
     })
   }

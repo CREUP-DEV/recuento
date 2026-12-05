@@ -24,6 +24,7 @@ interface AdminAccessResponse {
 
 const { t } = useI18n()
 const toast = useToast()
+const { getApiErrorDescription } = useApiErrorMessage()
 const { data, pending, refresh } = await useFetch<AdminAccessResponse>('/api/admin/access')
 
 const items = computed(() => data.value?.data ?? [])
@@ -60,9 +61,10 @@ async function addAccess() {
     email.value = ''
     toast.add({ title: t('admin.toasts.accessCreated'), color: 'success' })
     await refresh()
-  } catch {
+  } catch (error) {
     toast.add({
       title: t('admin.toasts.accessCreateError'),
+      description: getApiErrorDescription(error),
       color: 'error',
     })
   } finally {
@@ -81,9 +83,10 @@ async function toggleAccess(item: AdminAccessItem) {
     })
     toast.add({ title: t('admin.toasts.accessUpdated'), color: 'success' })
     await refresh()
-  } catch {
+  } catch (error) {
     toast.add({
       title: t('admin.toasts.accessUpdateError'),
+      description: getApiErrorDescription(error),
       color: 'error',
     })
   } finally {
@@ -99,9 +102,10 @@ async function deleteAccess(item: AdminAccessItem) {
     await $fetch(`/api/admin/access/${item.databaseId}`, { method: 'DELETE' })
     toast.add({ title: t('admin.toasts.accessDeleted'), color: 'success' })
     await refresh()
-  } catch {
+  } catch (error) {
     toast.add({
       title: t('admin.toasts.accessDeleteError'),
+      description: getApiErrorDescription(error),
       color: 'error',
     })
   } finally {

@@ -8,26 +8,20 @@ export default defineEventHandler(async (event) => {
   const eventId = getRouterParam(event, 'id')
   const voteId = getRouterParam(event, 'voteId')
   if (!eventId || !voteId) {
-    throw createError({ statusCode: 400, message: getApiErrorMessage(event, 'requiredIds') })
+    throw apiError(400, 'requiredIds')
   }
 
   const parentEvent = await requireEventInAdminScope(eventId)
   const vote = await requireVoteInAdminScope(eventId, voteId)
 
   if (vote.open) {
-    throw createError({ statusCode: 400, message: getApiErrorMessage(event, 'voteAlreadyOpen') })
+    throw apiError(400, 'voteAlreadyOpen')
   }
   if (!parentEvent.visible) {
-    throw createError({
-      statusCode: 409,
-      message: getApiErrorMessage(event, 'voteOpenBlockedByHiddenEvent'),
-    })
+    throw apiError(409, 'voteOpenBlockedByHiddenEvent')
   }
   if (!vote.visible) {
-    throw createError({
-      statusCode: 409,
-      message: getApiErrorMessage(event, 'voteOpenBlockedByHiddenVote'),
-    })
+    throw apiError(409, 'voteOpenBlockedByHiddenVote')
   }
 
   const optionRows = await db
@@ -36,17 +30,11 @@ export default defineEventHandler(async (event) => {
     .where(and(eq(voteOptions.voteId, voteId), isNull(voteOptions.deletedAt)))
 
   if (optionRows.length === 0) {
-    throw createError({
-      statusCode: 409,
-      message: getApiErrorMessage(event, 'voteMissingOptions'),
-    })
+    throw apiError(409, 'voteMissingOptions')
   }
 
   if (!optionRows.some((o) => o.canWin)) {
-    throw createError({
-      statusCode: 409,
-      message: getApiErrorMessage(event, 'voteNoWinningOption'),
-    })
+    throw apiError(409, 'voteNoWinningOption')
   }
 
   const updated = await db.transaction(async (tx) => {
@@ -59,9 +47,7 @@ export default defineEventHandler(async (event) => {
       .limit(1)
 
     if (alreadyOpen) {
-      throw createError({
-        statusCode: 409,
-        message: getApiErrorMessage(event, 'voteOpenConflict'),
+      throw apiError(409, 'voteOpenConflict', {
         data: {
           openVoteId: alreadyOpen.id,
           openEventId: alreadyOpen.eventId,
@@ -76,8 +62,7 @@ export default defineEventHandler(async (event) => {
       .where(eq(votes.id, voteId))
       .returning()
 
-    if (!result)
-      throw createError({ statusCode: 500, message: getApiErrorMessage(event, 'voteOpenFailed') })
+    if (!result) throw apiError(500, 'voteOpenFailed')
 
     return result
   })
@@ -110,6 +95,7 @@ export default defineEventHandler(async (event) => {
       label: o.label,
       color: o.color,
       count: o.count,
+      version: o.version,
       canWin: o.canWin,
       thresholdReached: false,
     })),

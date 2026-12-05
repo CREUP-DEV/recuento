@@ -1,9 +1,8 @@
-import { createError } from 'h3'
 import { mkdir, unlink, writeFile } from 'node:fs/promises'
 import { basename, extname, isAbsolute, join, resolve } from 'node:path'
 import sharp from 'sharp'
-import { getDefaultApiErrorMessage } from './apiErrorMessages'
 import { logError } from './logger'
+import { apiError } from './apiErrors'
 
 const ALLOWED_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.avif'] as const
 
@@ -21,31 +20,21 @@ function validateRasterMetadata(metadata: sharp.Metadata) {
   const frames = metadata.pages ?? 1
 
   if (width <= 0 || height <= 0) {
-    throw createError({
-      statusCode: 400,
-      message: getDefaultApiErrorMessage('bannerInvalidImageDimensions'),
-    })
+    throw apiError(400, 'bannerInvalidImageDimensions')
   }
 
   if (width > MAX_RASTER_DIMENSION || height > MAX_RASTER_DIMENSION) {
-    throw createError({
-      statusCode: 400,
-      message: `${getDefaultApiErrorMessage('bannerInvalidRasterDimensions')} (${MAX_RASTER_DIMENSION}px)`,
+    throw apiError(400, 'bannerInvalidRasterDimensions', {
+      params: { max: MAX_RASTER_DIMENSION },
     })
   }
 
   if (frames > MAX_RASTER_FRAMES) {
-    throw createError({
-      statusCode: 400,
-      message: `${getDefaultApiErrorMessage('bannerInvalidRasterFrames')} (${MAX_RASTER_FRAMES})`,
-    })
+    throw apiError(400, 'bannerInvalidRasterFrames', { params: { max: MAX_RASTER_FRAMES } })
   }
 
   if (width * height * frames > MAX_RASTER_PIXELS) {
-    throw createError({
-      statusCode: 400,
-      message: getDefaultApiErrorMessage('bannerInvalidRasterPixels'),
-    })
+    throw apiError(400, 'bannerInvalidRasterPixels')
   }
 }
 
@@ -99,14 +88,13 @@ export async function saveBannerImage({
   publicPath = '/banners',
 }: SaveBannerOptions): Promise<string> {
   if (data.length > MAX_FILE_SIZE) {
-    throw createError({ statusCode: 400, message: getDefaultApiErrorMessage('bannerTooLarge') })
+    throw apiError(400, 'bannerTooLarge')
   }
 
   const ext = extname(filename).toLowerCase()
   if (!ALLOWED_EXTENSIONS.includes(ext as (typeof ALLOWED_EXTENSIONS)[number])) {
-    throw createError({
-      statusCode: 400,
-      message: `${getDefaultApiErrorMessage('bannerInvalidFile')} ${ALLOWED_EXTENSIONS.join(', ')}`,
+    throw apiError(400, 'bannerUnsupportedFormat', {
+      params: { formats: ALLOWED_EXTENSIONS.join(', ') },
     })
   }
 
@@ -124,10 +112,7 @@ export async function saveBannerImage({
       slug,
       inputBytes: data.length,
     })
-    throw createError({
-      statusCode: 400,
-      message: getDefaultApiErrorMessage('bannerInvalidFile'),
-    })
+    throw apiError(400, 'bannerInvalidFile')
   }
 
   const outputFilename = `${slug}.webp`
@@ -147,7 +132,7 @@ export async function saveBannerImage({
       cwd: process.cwd(),
       outputBytes: outputData.length,
     })
-    throw createError({ statusCode: 500, message: getDefaultApiErrorMessage('bannerSaveFailed') })
+    throw apiError(500, 'bannerSaveFailed')
   }
 
   return `${publicPath}/${outputFilename}`
