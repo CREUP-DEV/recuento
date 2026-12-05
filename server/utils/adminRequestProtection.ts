@@ -1,4 +1,5 @@
 import { createError, getRequestHeader, getRequestURL, type H3Event } from 'h3'
+import { getApiErrorMessage } from './apiErrorMessages'
 
 const UNSAFE_ADMIN_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
@@ -36,6 +37,6 @@ export function assertSameOriginAdminMutationRequest(event: H3Event) {
 
   throw createError({
     statusCode: 403,
-    message: 'Solicitud no permitida.',
+    message: getApiErrorMessage(event, 'invalidRequestOrigin'),
   })
 }

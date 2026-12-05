@@ -23,10 +23,11 @@ export const createOptionSchema = z.object({
   canWin: z.boolean().optional().default(true),
 })
 
+// Counts change only through increment, decrement and set-count, which require
+// an open vote. A count here would let a closed result be rewritten.
 export const updateOptionSchema = z.object({
   label: z.string().min(1).max(500).optional(),
   color: colorField,
   shortcut: shortcutField,
-  count: z.number().int().min(0).max(999_999).optional(),
   canWin: z.boolean().optional(),
 })

@@ -762,7 +762,7 @@ useEventListener(window, 'beforeunload', (e: BeforeUnloadEvent) => {
             :class="expanded ? 'rotate-90' : ''"
             aria-hidden="true"
           />
-          <span class="wrap-break-words min-w-0 leading-snug font-semibold">{{ vote.name }}</span>
+          <span class="min-w-0 leading-snug font-semibold wrap-break-word">{{ vote.name }}</span>
         </button>
         <UButton
           v-if="!vote.open"
@@ -1049,7 +1049,7 @@ useEventListener(window, 'beforeunload', (e: BeforeUnloadEvent) => {
 
       <div
         v-if="vote.open && activeShortcuts.length > 0"
-        class="text-muted-foreground hidden flex-wrap items-center gap-x-4 gap-y-1 text-xs md:flex"
+        class="text-muted hidden flex-wrap items-center gap-x-4 gap-y-1 text-xs md:flex"
       >
         <span class="flex items-center gap-1.5">
           <UIcon name="i-tabler-keyboard" class="size-3.5" />

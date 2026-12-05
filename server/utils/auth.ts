@@ -1,16 +1,18 @@
 import { betterAuth } from 'better-auth'
 import { drizzleAdapter } from 'better-auth/adapters/drizzle'
+import { APIError } from 'better-auth/api'
+import { eq } from 'drizzle-orm'
 import { getOptionalConfigUrl, requireConfigString } from '~~/shared/utils/config'
 import { db } from '../db'
 import { users, sessions, accounts, verifications } from '../db/schema'
 import { isAdminEmailAuthorized, normalizeAdminEmail } from './adminAccess'
-import { getDefaultApiErrorMessage } from './apiErrorMessages'
 
-interface SignInUser {
-  id: string
-  email?: string | null
-  name?: string | null
-  image?: string | null
+// Becomes the `?error=admin_access_required` code on the login page.
+const ADMIN_ACCESS_REQUIRED = 'admin access required'
+
+async function isAllowedToSignIn(email: string | null | undefined) {
+  const normalizedEmail = email ? normalizeAdminEmail(email) : ''
+  return Boolean(normalizedEmail) && (await isAdminEmailAuthorized(normalizedEmail))
 }
 
 function getAuthBaseUrl() {
@@ -58,6 +60,10 @@ export const auth = betterAuth({
         window: 60,
         max: 20,
       },
+      // Every page load (and window focus) asks for the session, and a whole
+      // assembly room shares one IP: a per-IP limit here would blank the
+      // session for viewers and the Mesa alike. It only reads.
+      '/get-session': false,
     },
   },
   socialProviders: {
@@ -86,18 +92,54 @@ export const auth = betterAuth({
       },
     },
   },
-  callbacks: {
-    async signIn({ user }: { user: SignInUser }) {
-      const normalizedEmail = user.email ? normalizeAdminEmail(user.email) : ''
+  // Only admins may sign in at all. better-auth has no `callbacks.signIn`
+  // (that is a NextAuth option): the gate lives in the database hooks.
+  // - user.create.before keeps non-admin Google accounts from leaving a user
+  //   row behind; the OAuth callback redirects with `?error=admin_access_required`.
+  // - session.create.before also refuses returning users whose access was
+  //   revoked; returning `false` aborts the session, and the OAuth callback
+  //   redirects with `?error=unable_to_create_session`.
+  // requireAuth still re-checks the allowlist on every admin request.
+  databaseHooks: {
+    user: {
+      create: {
+        before: async (user) => {
+          if (!(await isAllowedToSignIn(user.email))) {
+            throw new APIError('FORBIDDEN', { message: ADMIN_ACCESS_REQUIRED })
+          }
+        },
+      },
+    },
+    session: {
+      create: {
+        before: async (session) => {
+          const [user] = await db
+            .select({ email: users.email })
+            .from(users)
+            .where(eq(users.id, session.userId))
+            .limit(1)
 
-      if (!normalizedEmail || !(await isAdminEmailAuthorized(normalizedEmail))) {
-        return {
-          error: getDefaultApiErrorMessage('unauthorizedAdminOnly'),
-        }
-      }
-      return { success: true }
+          if (!(await isAllowedToSignIn(user?.email))) {
+            return false
+          }
+        },
+      },
     },
   },
+  // Failed sign-ins land on the login page with `?error=<code>`.
+  onAPIError: {
+    errorURL: '/admin/login',
+  },
+  // The account self-service endpoints have no use here: admin identity comes
+  // from Google and the allowlist.
+  disabledPaths: [
+    '/update-user',
+    '/change-email',
+    '/change-password',
+    '/delete-user',
+    '/delete-user/callback',
+    '/update-session',
+  ],
   trustedOrigins: getTrustedOrigins(),
 })
 

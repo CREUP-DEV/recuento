@@ -144,6 +144,7 @@ Usa `deploy/nginx/recuento.production.example.conf` como base.
 Puntos obligatorios:
 
 - `X-Forwarded-For $remote_addr`
+- `Host $host` y `X-Forwarded-Proto $scheme`: la comprobación de origen de las mutaciones de admin compara la cabecera `Origin` con la URL que reconstruye a partir de ellas; sin ellas, cada +1/-1 de la Mesa responde 403
 - `proxy_buffering off` para `/api/sse/`
 - bloquear `/health`
 - servir la app en HTTPS
@@ -187,7 +188,7 @@ docker compose logs --tail 100
 curl "http://127.0.0.1:${APP_PORT:-3000}/health"
 ```
 
-El healthcheck de la app se define en el `Dockerfile`; el Compose lo hereda de la imagen. Solo añade `healthcheck:` en Compose si necesitas sobrescribirlo para un entorno concreto. `APP_PORT` es el puerto publicado en el host; dentro del contenedor Nitro escucha en `3000`.
+El healthcheck de la app se define en el `Dockerfile`; el Compose lo hereda de la imagen. Solo añade `healthcheck:` en Compose si necesitas sobrescribirlo para un entorno concreto. `APP_PORT` es el puerto publicado en el host; dentro del contenedor Nitro escucha en `3000`. Publícalo solo en `127.0.0.1`, como hace el ejemplo: Docker publica los puertos saltándose el cortafuegos del host, y un cliente que llegue directamente a Nitro se saltaría NGINX y TLS y podría falsear `X-Forwarded-For`, que la app usa para limitar conexiones por IP.
 
 En la web:
 

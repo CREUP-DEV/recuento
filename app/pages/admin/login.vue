@@ -6,6 +6,8 @@ definePageMeta({
   layout: false,
 })
 
+const ADMIN_REFUSAL_ERRORS = new Set(['admin_access_required', 'unable_to_create_session'])
+
 const { t } = useI18n()
 const { signInWithGoogle, signOut, session } = useAuth()
 const route = useRoute()
@@ -35,7 +37,10 @@ watch(
   () => route.query.error,
   (queryError) => {
     if (typeof queryError === 'string' && queryError.length > 0) {
-      error.value = t('auth.signInProviderError')
+      // Codes set by the sign-in gate in server/utils/auth.ts.
+      error.value = ADMIN_REFUSAL_ERRORS.has(queryError)
+        ? t('auth.accessDenied')
+        : t('auth.signInProviderError')
     }
   },
   { immediate: true }
@@ -70,7 +75,7 @@ useHead({
 
 <template>
   <main
-    class="from-creup-beige-50 via-background to-creup-red-50/40 dark:from-creup-dark-gray-950 dark:via-background dark:to-creup-red-950/20 flex min-h-screen items-center justify-center bg-linear-to-br p-4"
+    class="from-creup-beige-50 to-creup-red-50/40 dark:from-creup-dark-gray-950 dark:to-creup-red-950/20 flex min-h-screen items-center justify-center bg-linear-to-br via-(--ui-bg) p-4"
   >
     <div class="animate-fade-slide-up w-full max-w-md">
       <div class="border-default/80 bg-default overflow-hidden rounded-2xl border shadow-xl">

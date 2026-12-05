@@ -14,8 +14,10 @@ services:
       NITRO_PORT: 3000
       NUXT_SITE_URL: ${NUXT_SITE_URL}
       APP_BANNERS_DIR: /app/data/banners
+    # Loopback only: Docker-published ports bypass the host firewall, and a
+    # direct client could skip NGINX and TLS and forge X-Forwarded-For.
     ports:
-      - ${APP_PORT:-3000}:3000
+      - "127.0.0.1:${APP_PORT:-3000}:3000"
     volumes:
       - ${APP_BANNERS_DIR:-./data/banners}:/app/data/banners
     depends_on:

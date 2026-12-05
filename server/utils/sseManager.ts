@@ -22,22 +22,30 @@ const instanceId = `${process.pid}:${Math.random().toString(36).slice(2)}`
 let listenerClient: PoolClient | null = null
 let listenerStarted = false
 
-// ─── Per-IP connection tracking ──────────────────────────────────────���────────
+// ─── Connection tracking ──────────────────────────────────────────────────────
 
-const MAX_CONNECTIONS_PER_IP = 10
+// At an assembly the whole room shares one public IP (venue Wi-Fi NAT), so the
+// per-IP cap must leave room for every device in the hall. The process-wide cap
+// is what protects this single instance from running out of sockets.
+const MAX_CONNECTIONS_PER_IP = 500
+const MAX_TOTAL_CONNECTIONS = 3000
 const connectionsByIp = new Map<string, number>()
+let totalConnections = 0
 
 export function trackSSEConnection(ip: string): boolean {
   const current = connectionsByIp.get(ip) ?? 0
-  if (current >= MAX_CONNECTIONS_PER_IP) return false
+  if (current >= MAX_CONNECTIONS_PER_IP || totalConnections >= MAX_TOTAL_CONNECTIONS) return false
   connectionsByIp.set(ip, current + 1)
+  totalConnections++
   return true
 }
 
 export function releaseSSEConnection(ip: string): void {
-  const current = connectionsByIp.get(ip) ?? 0
+  const current = connectionsByIp.get(ip)
+  if (current === undefined) return
   if (current <= 1) connectionsByIp.delete(ip)
   else connectionsByIp.set(ip, current - 1)
+  totalConnections = Math.max(0, totalConnections - 1)
 }
 
 function emitLocal(data: SerializedSSEEvent) {

@@ -55,7 +55,7 @@ export default defineEventHandler(async (event) => {
     }
   }
 
-  const updateData = pickDefined(data, ['label', 'color', 'shortcut', 'count', 'canWin'])
+  const updateData = pickDefined(data, ['label', 'color', 'shortcut', 'canWin'])
 
   if (Object.keys(updateData).length === 0) {
     throw createError({
@@ -80,13 +80,7 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 404, message: getApiErrorMessage(event, 'optionNotFound') })
   }
 
-  if (
-    data.count !== undefined ||
-    data.color !== undefined ||
-    data.label !== undefined ||
-    data.shortcut !== undefined ||
-    data.canWin !== undefined
-  ) {
+  if (isStructuralChange) {
     await emitVoteCountUpdate(voteId)
   }
 

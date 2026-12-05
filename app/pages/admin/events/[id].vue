@@ -324,7 +324,7 @@ const adminRealtimeStatus = computed(() =>
       <div>
         <NuxtLink
           :to="localePath('/admin/events')"
-          class="text-muted hover:text-foreground mb-2 inline-flex items-center gap-1 text-sm transition-colors"
+          class="text-muted hover:text-highlighted mb-2 inline-flex items-center gap-1 text-sm transition-colors"
         >
           <UIcon name="i-tabler-arrow-left" class="size-4" aria-hidden="true" />
           {{ t('admin.viewEvents') }}

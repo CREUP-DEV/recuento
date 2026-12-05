@@ -34,7 +34,7 @@ useHead(() => ({
       </NuxtLayout>
 
       <template #error="{ error, clearError }">
-        <main class="bg-background flex min-h-screen items-center justify-center px-4 py-16">
+        <main class="bg-default flex min-h-screen items-center justify-center px-4 py-16">
           <div
             class="border-default bg-default w-full max-w-xl rounded-2xl border p-6 text-center shadow-sm sm:p-8"
           >

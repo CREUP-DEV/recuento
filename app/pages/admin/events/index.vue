@@ -90,7 +90,7 @@ async function toggleVisibility(ev: { id: string; visible: boolean }) {
 
         <!-- Info -->
         <div class="min-w-0 flex-1">
-          <p class="event-title wrap-break-words leading-snug font-semibold transition-colors">
+          <p class="event-title leading-snug font-semibold wrap-break-word transition-colors">
             {{ ev.name }}
           </p>
           <p class="text-sm text-neutral-600 dark:text-neutral-400">

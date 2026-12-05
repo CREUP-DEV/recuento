@@ -32,6 +32,32 @@
   --color-creup-blue-900: #174f91;
   --color-creup-blue-950: #163866;
 
+  /* CREUP Beige — same scale as the assemblies platform */
+  --color-creup-beige-50: #faf6f2;
+  --color-creup-beige-100: #f5eee6;
+  --color-creup-beige-200: #e6d4c2;
+  --color-creup-beige-300: #d6b79b;
+  --color-creup-beige-400: #c49473;
+  --color-creup-beige-500: #b87b57;
+  --color-creup-beige-600: #ab684b;
+  --color-creup-beige-700: #8e5440;
+  --color-creup-beige-800: #734539;
+  --color-creup-beige-900: #5e3a30;
+  --color-creup-beige-950: #321d18;
+
+  /* CREUP Dark Gray — same scale as the assemblies platform */
+  --color-creup-dark-gray-50: #f6f6f6;
+  --color-creup-dark-gray-100: #e7e7e7;
+  --color-creup-dark-gray-200: #d1d1d1;
+  --color-creup-dark-gray-300: #b0b0b0;
+  --color-creup-dark-gray-400: #888888;
+  --color-creup-dark-gray-500: #6d6d6d;
+  --color-creup-dark-gray-600: #5d5d5d;
+  --color-creup-dark-gray-700: #4f4f4f;
+  --color-creup-dark-gray-800: #424242;
+  --color-creup-dark-gray-900: #3d3d3d;
+  --color-creup-dark-gray-950: #262626;
+
   /* Vote result option colors */
   --color-vote-green: #86efac;
   --color-vote-red: #fca5a5;

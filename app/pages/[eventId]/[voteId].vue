@@ -128,7 +128,7 @@ useSeoMeta({
     <div v-if="eventName && eventId" class="mb-4">
       <NuxtLink
         :to="localePath(`/${eventSlug || eventId}`)"
-        class="text-muted hover:text-foreground inline-flex items-center gap-1 text-sm transition-colors"
+        class="text-muted hover:text-highlighted inline-flex items-center gap-1 text-sm transition-colors"
       >
         <UIcon name="i-tabler-arrow-left" class="size-4" />
         {{ eventName }}

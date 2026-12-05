@@ -108,6 +108,17 @@ export default defineNuxtConfig({
 
   security: {
     nonce: true,
+    // nuxt-security keys its rate limiter on the client IP plus the route rule
+    // that matches, with a fixed window per bucket. At an assembly the whole
+    // room (public viewers and the Mesa counting votes) comes out of one public
+    // IP (venue Wi-Fi NAT), so a per-IP budget is a budget for the whole room:
+    // the default 150 requests per 5 minutes would answer 429 to everyone after
+    // a single vote opens. This bucket is sized for a room; the admin API and
+    // the SSE stream go without it (see the route rules below).
+    rateLimiter: {
+      tokensPerInterval: 12000,
+      interval: 300000,
+    },
     headers: {
       contentSecurityPolicy: buildCsp(),
       crossOriginEmbedderPolicy: false,
@@ -195,12 +206,22 @@ export default defineNuxtConfig({
         'Cache-Control': 'public, max-age=31536000, immutable',
       },
     },
+    // A route-level `false` wins over the global limiter: nuxt-security merges
+    // matching rules most specific first and keeps the first non-null value.
+    // The admin API needs an admin session first (server/handlers/admin-auth.ts),
+    // and every +1/-1 is a request, so counting a large vote must never be
+    // throttled by the room's own traffic.
+    '/api/admin/**': {
+      security: {
+        rateLimiter: false,
+      },
+    },
+    // The stream is bounded by its own per-IP and process-wide connection caps
+    // (server/utils/sseManager.ts); a reconnect wave after a deploy must not
+    // answer 429 to the room.
     '/api/sse/**': {
       security: {
-        rateLimiter: {
-          tokensPerInterval: 20,
-          interval: 'minute',
-        },
+        rateLimiter: false,
       },
     },
     '/admin/**': {
@@ -212,9 +233,12 @@ export default defineNuxtConfig({
     },
   },
 
+  // Nitro registers `middleware: true` handlers with `h3App.use(route, ...)`,
+  // which prefix-matches literally: a `/**` suffix never matches a real path
+  // and the middleware silently never runs. The admin handler is mounted
+  // without a route and matches /api/admin itself, so event.path stays whole.
   serverHandlers: [
     {
-      route: '/api/admin/**',
       middleware: true,
       handler: adminAuthHandler,
     },

@@ -33,7 +33,7 @@ async function switchLocale(code: 'es' | 'en') {
 <template>
   <header
     id="main-navigation"
-    class="border-default/80 from-creup-beige-50/85 via-background/92 to-background/92 dark:from-creup-dark-gray-950/80 sticky top-0 z-40 border-b bg-gradient-to-b backdrop-blur-lg"
+    class="border-default/80 from-creup-beige-50/85 dark:from-creup-dark-gray-950/80 sticky top-0 z-40 border-b bg-gradient-to-b via-(--ui-bg)/92 to-(--ui-bg)/92 backdrop-blur-lg"
   >
     <div class="mx-auto flex min-h-18 max-w-7xl items-center gap-4 px-4 py-3 sm:px-6 lg:px-8">
       <NuxtLink

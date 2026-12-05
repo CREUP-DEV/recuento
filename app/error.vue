@@ -44,7 +44,7 @@ watch(
 
 <template>
   <UApp :locale="currentLocale">
-    <div class="bg-background flex min-h-screen flex-col">
+    <div class="bg-default flex min-h-screen flex-col">
       <AppHeader />
 
       <main class="flex flex-1 items-center justify-center px-4 py-16">

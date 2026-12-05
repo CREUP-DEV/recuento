@@ -121,17 +121,11 @@ useHead({
 </script>
 
 <template>
-  <div class="bg-background min-h-screen">
-    <a
-      href="#admin-main-navigation"
-      class="bg-primary text-primary-foreground sr-only z-50 rounded px-4 py-2 focus:not-sr-only focus:absolute focus:top-4 focus:left-4"
-    >
+  <div class="bg-default min-h-screen">
+    <a href="#admin-main-navigation" class="skip-link">
       {{ t('accessibility.skipToNavigation') }}
     </a>
-    <a
-      href="#admin-main-content"
-      class="bg-primary text-primary-foreground sr-only z-50 rounded px-4 py-2 focus:not-sr-only focus:absolute focus:top-4 focus:left-48"
-    >
+    <a href="#admin-main-content" class="skip-link">
       {{ t('accessibility.skipToMain') }}
     </a>
 
@@ -224,7 +218,7 @@ useHead({
               />
               <div
                 v-else
-                class="bg-muted text-muted-foreground flex size-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold"
+                class="bg-muted text-muted flex size-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold"
                 aria-hidden="true"
               >
                 {{ adminInitials }}

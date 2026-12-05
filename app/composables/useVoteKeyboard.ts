@@ -3,6 +3,24 @@ export interface KeyboardShortcutOption {
   shortcut: string | null
 }
 
+// Keys typed into a field, or pressed while a modal, menu or listbox has the
+// focus, belong to that control: they must never count a vote behind it.
+const SHORTCUT_IGNORED_CONTAINERS =
+  '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]'
+
+function isShortcutIgnoredAt(target: EventTarget | null) {
+  if (!(target instanceof HTMLElement)) return false
+  if (
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement ||
+    target.isContentEditable
+  ) {
+    return true
+  }
+  return target.closest(SHORTCUT_IGNORED_CONTAINERS) !== null
+}
+
 export function useVoteKeyboard(
   options: Ref<KeyboardShortcutOption[]>,
   onIncrement: (optionId: string) => void,
@@ -25,7 +43,10 @@ export function useVoteKeyboard(
 
   function handleKeydown(e: KeyboardEvent) {
     if (!isActive.value) return
-    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
+    // A held key auto-repeats keydown: each repeat would record another vote
+    // (or undo another one). Only a fresh press counts.
+    if (e.repeat || e.isComposing) return
+    if (isShortcutIgnoredAt(e.target)) return
     if (e.ctrlKey || e.metaKey || e.altKey) return
 
     if (e.key === 'Backspace' && e.shiftKey && onRedo) {

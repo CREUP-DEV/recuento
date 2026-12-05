@@ -146,7 +146,7 @@ watch(isEditingCount, async (editing) => {
         </div>
 
         <span
-          class="drag-handle text-muted-foreground flex cursor-grab touch-none items-center rounded p-1.5 active:cursor-grabbing"
+          class="drag-handle text-muted flex cursor-grab touch-none items-center rounded p-1.5 active:cursor-grabbing"
           :title="t('admin.reorderOption')"
         >
           <UIcon name="i-tabler-grip-vertical" class="size-4" aria-hidden="true" />
@@ -193,7 +193,7 @@ watch(isEditingCount, async (editing) => {
 
         <span
           v-if="option.shortcut"
-          class="text-muted-foreground shrink-0 font-mono text-xs font-semibold md:hidden"
+          class="text-muted shrink-0 font-mono text-xs font-semibold md:hidden"
         >
           {{ `${option.shortcut}.` }}
         </span>
@@ -214,7 +214,7 @@ watch(isEditingCount, async (editing) => {
       <!-- Label + winner / canWin -->
       <div class="flex min-w-0 flex-1 items-center gap-2">
         <span
-          class="wrap-break-words min-w-0 text-left leading-snug font-medium whitespace-normal"
+          class="min-w-0 text-left leading-snug font-medium wrap-break-word whitespace-normal"
           :class="[isMd ? 'text-base' : 'text-sm']"
         >
           {{ option.label }}

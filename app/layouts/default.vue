@@ -3,7 +3,7 @@ const { t } = useI18n()
 </script>
 
 <template>
-  <div class="bg-background flex min-h-screen flex-col">
+  <div class="bg-default flex min-h-screen flex-col">
     <a href="#main-content" class="skip-link">{{ t('accessibility.skipToMain') }}</a>
     <a href="#main-navigation" class="skip-link">{{ t('accessibility.skipToNavigation') }}</a>
 
