@@ -187,7 +187,7 @@ Puntos obligatorios:
 - bloquear `/health` (responde 404)
 - servir la app en HTTPS
 
-Mientras la app no responde (un despliegue, un reinicio), NGINX devuelve 502/504 y, con `error_page`, sirve `deploy/nginx/maintenance.html`, una página estática en español e inglés que se recarga sola. Móntala en el contenedor NGINX en la ruta del `alias` del bloque `location = /recuento-maintenance.html`. Las respuestas 503 de la propia app pasan sin cambios, porque `proxy_intercept_errors` sigue desactivado.
+Mientras la app no responde (un despliegue, un reinicio), NGINX devuelve 502/504 y, con `error_page ... =503`, sirve en su lugar `deploy/nginx/maintenance.html` como 503 con `Retry-After: 30`. Tiene que ser 503: un proxy o CDN delante del servidor (Cloudflare, por ejemplo) puede cambiar un 502 o 504 del origen por su propia página de error, pero deja pasar un 503. Es una página estática en español e inglés que se recarga sola. Móntala en el contenedor NGINX en la ruta del `alias` del bloque `location = /recuento-maintenance.html`. Las respuestas 503 de la propia app pasan sin cambios, porque `proxy_intercept_errors` sigue desactivado.
 
 Certificados: los gestiona ese NGINX. Las rutas de `ssl_certificate` y `ssl_certificate_key` del ejemplo (`/etc/nginx/certs/recuento.creup.es/…`) son un marcador: cámbialas por la ruta donde ese contenedor monta los certificados de `recuento.creup.es`, y da de alta el dominio en la herramienta que use para emitirlos y renovarlos.
 
