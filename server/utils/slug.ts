@@ -1,6 +1,8 @@
 import { and, eq, ne, sql } from 'drizzle-orm'
-import type { db } from '../db'
-import { events, votes } from '../db/schema'
+import type { db } from '#db'
+import { events, votes } from '#db/schema'
+import { apiError } from './apiErrors'
+import { isUniqueViolation } from './dbErrors'
 
 type SlugExecutor = Pick<typeof db, 'execute' | 'query'>
 
@@ -17,6 +19,20 @@ const RESERVED_EVENT_SLUGS = new Set([
   'health',
   'local',
 ])
+
+// Partial unique indexes on the active slugs (server/db/schema.ts).
+const EVENT_SLUG_UNIQUE_INDEX = 'idx_events_slug_unique_active'
+const VOTE_SLUG_UNIQUE_INDEX = 'idx_votes_event_slug_unique_active'
+
+/** Whether a failed insert or update hit another active event's slug. */
+export function isEventSlugConflict(error: unknown) {
+  return isUniqueViolation(error, EVENT_SLUG_UNIQUE_INDEX)
+}
+
+/** Whether a failed insert or update hit another active vote's slug in the event. */
+export function isVoteSlugConflict(error: unknown) {
+  return isUniqueViolation(error, VOTE_SLUG_UNIQUE_INDEX)
+}
 
 export function isReservedEventSlug(slug: string): boolean {
   return RESERVED_EVENT_SLUGS.has(slug)
@@ -57,7 +73,7 @@ export async function generateEventSlug(name: string, executor: SlugExecutor, ex
     if (!existing && !isReservedEventSlug(candidate)) return candidate
   }
 
-  throw new Error('Could not generate a unique event slug')
+  throw apiError(500, 'slugGenerationFailed')
 }
 
 export async function generateVoteSlug(
@@ -91,5 +107,5 @@ export async function generateVoteSlug(
     if (!existing) return candidate
   }
 
-  throw new Error('Could not generate a unique vote slug')
+  throw apiError(500, 'slugGenerationFailed')
 }

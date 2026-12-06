@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import type { AdminEventListItemDto, ApiListResponse } from '~~/shared/types/api'
+
 definePageMeta({
   layout: 'admin',
 })
@@ -7,10 +9,18 @@ const { t } = useI18n()
 const localePath = useLocalePath()
 const toast = useToast()
 const { getApiErrorDescription } = useApiErrorMessage()
-const { formatDateShort } = useLocaleFormatting()
+const { formatDateRange } = useLocaleFormatting()
 
-const { data: eventsData, refresh } = await useFetch('/api/admin/events')
+const {
+  data: eventsData,
+  error,
+  status,
+  refresh,
+} = await useFetch<ApiListResponse<AdminEventListItemDto>>('/api/admin/events')
+// A failed refresh (after a delete, say) keeps the list on screen.
+useLastGoodData(eventsData)
 const events = computed(() => eventsData.value?.data ?? [])
+const loadFailed = computed(() => Boolean(error.value) && !eventsData.value)
 
 const showDeleteModal = ref(false)
 const eventToDelete = ref<string | null>(null)
@@ -67,7 +77,9 @@ async function toggleVisibility(ev: { id: string; visible: boolean }) {
       </UButton>
     </div>
 
-    <div v-if="events.length > 0" class="space-y-3">
+    <ErrorState v-if="loadFailed" :retrying="status === 'pending'" @retry="refresh()" />
+
+    <div v-else-if="events.length > 0" class="space-y-3">
       <div
         v-for="ev in events"
         :key="ev.id"
@@ -81,13 +93,17 @@ async function toggleVisibility(ev: { id: string; visible: boolean }) {
         />
 
         <div class="bg-muted aspect-video w-full overflow-hidden rounded-lg sm:w-28 sm:shrink-0">
-          <NuxtImg
+          <!-- Plain img: banners are already 1400x400 WebP, and NuxtImg's SSR
+               onerror handler is blocked by the CSP. -->
+          <img
             v-if="ev.banner"
             :src="ev.banner"
-            :alt="ev.name"
+            alt=""
             class="size-full object-cover"
-            width="112"
-            height="63"
+            width="1400"
+            height="400"
+            loading="lazy"
+            decoding="async"
           />
           <div v-else class="flex size-full items-center justify-center">
             <UIcon name="i-tabler-photo" class="text-muted size-5" />
@@ -100,8 +116,8 @@ async function toggleVisibility(ev: { id: string; visible: boolean }) {
             {{ ev.name }}
           </p>
           <p class="text-sm text-neutral-600 dark:text-neutral-400">
-            {{ formatDateShort(ev.startDate) }} - {{ formatDateShort(ev.endDate) }} ·
-            {{ $t('events.votesCount', { count: ev.votes?.length ?? 0 }, ev.votes?.length ?? 0) }}
+            {{ formatDateRange(ev.startDate, ev.endDate, 'short') }} ·
+            {{ $t('events.votesCount', { count: ev.votesCount }, ev.votesCount) }}
           </p>
         </div>
 
@@ -139,7 +155,11 @@ async function toggleVisibility(ev: { id: string; visible: boolean }) {
     </div>
 
     <!-- Delete confirmation modal -->
-    <UModal v-model:open="showDeleteModal">
+    <UModal
+      v-model:open="showDeleteModal"
+      :title="t('admin.deleteEvent')"
+      :description="t('admin.deleteEventConfirm')"
+    >
       <template #content>
         <div class="p-6">
           <h3 class="text-lg font-semibold">{{ t('admin.deleteEvent') }}</h3>

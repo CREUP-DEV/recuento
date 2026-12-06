@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { DEFAULT_OPTION_COLORS } from '~~/shared/constants/voteOptions'
+import { getDefaultOptionColor } from '~~/shared/utils/votePresentation'
+import { isDefaultOptionColorAt } from '@/utils/optionColorDefaults'
 
 const { t } = useI18n()
 
@@ -42,11 +43,12 @@ const emit = defineEmits<{
   moveDown: []
 }>()
 
+// The count input is 16 px wherever iOS may zoom on focus. The 'sm' size
+// (admin desktop) drops to 14 px from the sm breakpoint up, where the number
+// spinner would leave a three-digit count no room in w-11.
 const isMd = computed(() => props.size === 'md')
 
-const defaultColor = computed(
-  () => DEFAULT_OPTION_COLORS[props.index % DEFAULT_OPTION_COLORS.length] ?? '#93c5fd'
-)
+const defaultColor = computed(() => getDefaultOptionColor(props.index))
 
 const colorInput = ref<HTMLInputElement | null>(null)
 const countInputElement = ref<HTMLInputElement | null>(null)
@@ -201,7 +203,7 @@ watch(isEditingCount, async (editing) => {
 
       <!-- Reset color button -->
       <UButton
-        v-if="canShowColorControls && option.color && option.color !== defaultColor"
+        v-if="canShowColorControls && !isDefaultOptionColorAt(option.color, index)"
         icon="i-tabler-refresh"
         variant="ghost"
         color="neutral"
@@ -280,7 +282,7 @@ watch(isEditingCount, async (editing) => {
             ref="countInputElement"
             v-model="countInput"
             class="border-default bg-default text-default focus:border-primary/40 focus:ring-primary/10 h-9 rounded-md border text-center font-mono font-bold tabular-nums outline-none focus:ring-2"
-            :class="isMd ? 'w-12 text-base' : 'w-11 text-sm'"
+            :class="isMd ? 'w-12 text-base' : 'w-11 text-base sm:text-sm'"
             type="number"
             min="0"
             inputmode="numeric"

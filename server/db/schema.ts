@@ -169,6 +169,9 @@ export const auditLog = pgTable(
   ]
 )
 
+// Unused since the +1/-1 request deduplication was removed. Drop it in a later
+// release, never in the same one: a rolled-back image still writes to it, and
+// rollbacks never revert migrations.
 export const idempotencyKeys = pgTable(
   'idempotency_keys',
   {

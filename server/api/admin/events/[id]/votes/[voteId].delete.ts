@@ -1,5 +1,7 @@
+import { defineEventHandler, getRouterParam, setResponseStatus } from 'h3'
 import { eq } from 'drizzle-orm'
 import { db } from '#db'
+import { apiError } from '#server-utils/apiErrors'
 import { votes } from '#db/schema'
 import { emitContentChanged, emitVoteStatusChange } from '#server-utils/sseManager'
 import { requireVoteInAdminScope } from '#server-utils/adminVoteScope'
@@ -42,5 +44,6 @@ export default defineEventHandler(async (event) => {
     before: vote,
   })
 
-  return { success: true }
+  setResponseStatus(event, 204)
+  return null
 })

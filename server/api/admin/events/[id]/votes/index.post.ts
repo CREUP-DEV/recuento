@@ -1,9 +1,11 @@
 import { and, eq, sql } from 'drizzle-orm'
+import { defineEventHandler, getRouterParam } from 'h3'
 import { db } from '#db'
 import { events, votes } from '#db/schema'
+import { apiError, readValidatedJsonBody } from '#server-utils/apiErrors'
 import { emitContentChanged } from '#server-utils/sseManager'
 import { createVoteSchema } from '#validation/votes'
-import { generateVoteSlug } from '#server-utils/slug'
+import { generateVoteSlug, isVoteSlugConflict } from '#server-utils/slug'
 import { writeAuditLog } from '#server-utils/auditLog'
 
 export default defineEventHandler(async (event) => {
@@ -22,29 +24,34 @@ export default defineEventHandler(async (event) => {
 
   const data = await readValidatedJsonBody(event, createVoteSchema)
 
-  const created = await db.transaction(async (tx) => {
-    const [orderRow] = await tx
-      .select({ nextOrder: sql<number>`coalesce(max(${votes.order}) + 1, 0)` })
-      .from(votes)
-      .where(and(eq(votes.eventId, eventId), sql`${votes.deletedAt} IS NULL`))
+  const created = await db
+    .transaction(async (tx) => {
+      const [orderRow] = await tx
+        .select({ nextOrder: sql<number>`coalesce(max(${votes.order}) + 1, 0)` })
+        .from(votes)
+        .where(and(eq(votes.eventId, eventId), sql`${votes.deletedAt} IS NULL`))
 
-    const slug = data.slug ?? (await generateVoteSlug(data.name, eventId, tx))
+      const slug = data.slug ?? (await generateVoteSlug(data.name, eventId, tx))
 
-    const [inserted] = await tx
-      .insert(votes)
-      .values({
-        eventId,
-        name: data.name,
-        slug,
-        visible: data.visible,
-        order: orderRow?.nextOrder ?? 0,
-        minimumVotes: data.minimumVotes ?? null,
-        maxWinners: data.maxWinners ?? null,
-      })
-      .returning()
+      const [inserted] = await tx
+        .insert(votes)
+        .values({
+          eventId,
+          name: data.name,
+          slug,
+          visible: data.visible,
+          order: orderRow?.nextOrder ?? 0,
+          minimumVotes: data.minimumVotes ?? null,
+          maxWinners: data.maxWinners ?? null,
+        })
+        .returning()
 
-    return inserted
-  })
+      return inserted
+    })
+    .catch((error: unknown) => {
+      if (isVoteSlugConflict(error)) throw apiError(409, 'voteSlugTaken')
+      throw error
+    })
 
   if (!created) throw apiError(500, 'voteCreateFailed')
 

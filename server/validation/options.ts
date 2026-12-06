@@ -2,9 +2,14 @@ import { z } from 'zod'
 
 const shortcutField = z.string().length(1, 'requiredShortcutSingleCharacter').nullable().optional()
 
-const HEX_COLOR_RE = /^#([0-9a-fA-F]{6})$/
+export const HEX_COLOR_RE = /^#([0-9a-fA-F]{6})$/
 
 const colorField = z.string().length(7).regex(HEX_COLOR_RE, 'invalidColor').nullable().optional()
+
+// A vote never needs more options than this; the caps keep a request from
+// carrying an unbounded list into one UPDATE.
+export const MAX_OPTIONS_PER_REQUEST = 100
+const optionIdField = z.string().min(1).max(64)
 
 export const createOptionSchema = z.object({
   label: z.string().min(1).max(500),
@@ -20,4 +25,17 @@ export const updateOptionSchema = z.object({
   color: colorField,
   shortcut: shortcutField,
   canWin: z.boolean().optional(),
+})
+
+export const reorderOptionsSchema = z.object({
+  orderedIds: z.array(optionIdField).min(1).max(MAX_OPTIONS_PER_REQUEST),
+  // Colors end up in style bindings, so only #rrggbb is accepted.
+  colorOverrides: z
+    .record(optionIdField, z.string().regex(HEX_COLOR_RE, 'invalidColor'))
+    .refine((overrides) => Object.keys(overrides).length <= MAX_OPTIONS_PER_REQUEST)
+    .optional(),
+})
+
+export const setCountSchema = z.object({
+  count: z.number().int().min(0).max(999_999),
 })

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-const { formatDate } = useLocaleFormatting()
+const { formatDateRange } = useLocaleFormatting()
 const localePath = useLocalePath()
 
 const props = defineProps<{
@@ -18,14 +18,17 @@ const props = defineProps<{
     class="motion-card group border-default bg-default block overflow-hidden rounded-xl border shadow-sm"
   >
     <div class="bg-muted relative aspect-7/2 w-full overflow-hidden">
-      <NuxtImg
+      <!-- Decorative: the card's heading names the event. A plain img, since
+           NuxtImg adds an inline onerror during SSR that the CSP blocks. -->
+      <img
         v-if="props.banner"
         :src="props.banner"
-        :alt="props.name"
+        alt=""
         class="size-full object-cover transition-transform duration-500 group-hover:scale-105"
         width="700"
         height="200"
         loading="lazy"
+        decoding="async"
       />
       <div
         v-else
@@ -34,6 +37,7 @@ const props = defineProps<{
         <UIcon
           name="i-tabler-calendar-event"
           class="text-creup-red-400 dark:text-creup-red-600 size-12"
+          aria-hidden="true"
         />
       </div>
     </div>
@@ -45,7 +49,7 @@ const props = defineProps<{
         {{ props.name }}
       </h2>
       <p class="text-muted mt-1 text-sm">
-        {{ formatDate(props.startDate) }} - {{ formatDate(props.endDate) }}
+        {{ formatDateRange(props.startDate, props.endDate) }}
       </p>
     </div>
   </NuxtLink>

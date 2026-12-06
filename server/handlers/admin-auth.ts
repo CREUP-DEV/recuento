@@ -1,6 +1,6 @@
 import { defineEventHandler } from 'h3'
-import { requireAuth } from '../utils/requireAuth'
-import { assertSameOriginAdminMutationRequest } from '../utils/adminRequestProtection'
+import { requireAuth } from '#server-utils/requireAuth'
+import { assertSameOriginAdminMutationRequest } from '#server-utils/adminRequestProtection'
 
 const ADMIN_API_PREFIX = '/api/admin'
 

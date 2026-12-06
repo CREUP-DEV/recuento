@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { z } from 'zod'
 import { isApiErrorKey } from '~~/shared/constants/apiErrors'
 import { createAdminAccessSchema, updateAdminAccessSchema } from '~~/server/validation/adminAccess'
@@ -234,17 +234,22 @@ describe('events validation', () => {
       )
     })
 
-    it.each(['/banners/abc-123_X.webp', null])('accepts the banner %j', (banner) => {
-      expect(parse(updateEventSchema, { banner }).banner).toBe(banner)
+    it('accepts only null as a banner, which removes it', () => {
+      expect(parse(updateEventSchema, { banner: null }).banner).toBeNull()
     })
 
+    // Pointing an event at a stored file could share it with another event,
+    // whose next upload would delete it.
     it.each([
+      '/banners/abc-123_X.webp',
       '/banners/abc.png',
       'banners/abc.webp',
       '/banners/../secret.webp',
       '/banners/a/b.webp',
       'https://example.com/banners/a.webp',
       '/banners/.webp',
+      '',
+      42,
     ])('rejects the banner %j with invalidBannerPath', (banner) => {
       expect(errorKey(updateEventSchema, { banner })).toBe('invalidBannerPath')
     })
@@ -270,6 +275,50 @@ describe('events validation', () => {
       expect(validateEventDateRange('2026-03-01 09:00:00+00', '2026-03-01T12:00')).toBe(true)
       expect(validateEventDateRange('2026-03-01', '2026-03-05 00:00:00+00')).toBe(true)
       expect(validateEventDateRange('2026-03-05 00:00:00+00', '2026-03-01')).toBe(false)
+    })
+
+    // Naive values are wall-clock time in APP_TIME_ZONE (the PostgreSQL
+    // session zone); values with an offset are instants. The process TZ must
+    // not change the answer.
+    describe.each(['UTC', 'Europe/Madrid', 'America/New_York'])('with TZ=%s', (tz) => {
+      beforeEach(() => {
+        vi.stubEnv('TZ', tz)
+      })
+
+      it('treats a date-only value as midnight in Madrid, like the stored value', () => {
+        expect(validateEventDateRange('2026-03-01', '2026-03-01 00:00:00+01')).toBe(true)
+        expect(validateEventDateRange('2026-03-01 00:00:00+01', '2026-03-01')).toBe(true)
+      })
+
+      it('uses the summer offset for a stored summer value', () => {
+        expect(validateEventDateRange('2026-07-01', '2026-07-01 00:00:00+02')).toBe(true)
+        expect(validateEventDateRange('2026-07-01T00:30', '2026-07-01 00:00:00+02')).toBe(false)
+        expect(validateEventDateRange('2026-06-30 23:59:59+02', '2026-07-01')).toBe(true)
+      })
+
+      it('compares a naive date-time with a date-only value on the same clock', () => {
+        expect(validateEventDateRange('2026-03-01T01:00', '2026-03-01')).toBe(false)
+        expect(validateEventDateRange('2026-03-01', '2026-03-01T00:00')).toBe(true)
+        expect(
+          createEventSchema.safeParse({
+            ...valid,
+            startDate: '2026-03-01T01:00',
+            endDate: '2026-03-01',
+          }).success
+        ).toBe(false)
+      })
+
+      it('compares values with different offsets as instants', () => {
+        expect(validateEventDateRange('2026-03-01 00:00:00+01', '2026-02-28T23:00:00Z')).toBe(true)
+        expect(validateEventDateRange('2026-03-01 00:00:00+01', '2026-02-28T22:59:59Z')).toBe(false)
+        expect(validateEventDateRange('2026-02-28 23:59:59.5+01:00', '2026-03-01')).toBe(true)
+      })
+
+      it('uses the offset in force on the day of a DST change', () => {
+        // 2026-03-29 03:30 in Madrid is already summer time (+02).
+        expect(validateEventDateRange('2026-03-29T03:30', '2026-03-29 01:30:00+00')).toBe(true)
+        expect(validateEventDateRange('2026-03-29T03:30', '2026-03-29 01:29:00+00')).toBe(false)
+      })
     })
   })
 })

@@ -1,31 +1,21 @@
 <script setup lang="ts">
+import type {
+  AdminAccessItemDto,
+  AdminAccessSummaryDto,
+  ApiListResponse,
+} from '~~/shared/types/api'
+
 definePageMeta({ layout: 'admin' })
-
-interface AdminAccessItem {
-  id: string
-  databaseId: string | null
-  email: string
-  name: string | null
-  image: string | null
-  active: boolean
-  protectedByEnv: boolean
-  source: 'env' | 'database' | 'both'
-  lastAccessAt: string | null
-}
-
-interface AdminAccessResponse {
-  data: AdminAccessItem[]
-  meta: {
-    total: number
-    active: number
-    env: number
-  }
-}
 
 const { t } = useI18n()
 const toast = useToast()
 const { getApiErrorDescription } = useApiErrorMessage()
-const { data, pending, refresh } = await useFetch<AdminAccessResponse>('/api/admin/access')
+const { formatDateTimeShort } = useLocaleFormatting()
+const { data, pending, error, refresh } =
+  await useFetch<ApiListResponse<AdminAccessItemDto, AdminAccessSummaryDto>>('/api/admin/access')
+// A failed refresh after a change keeps the list on screen.
+useLastGoodData(data)
+const loadFailed = computed(() => Boolean(error.value) && !data.value)
 
 const items = computed(() => data.value?.data ?? [])
 const meta = computed(() => data.value?.meta ?? { total: 0, active: 0, env: 0 })
@@ -33,16 +23,11 @@ const email = ref('')
 const isSubmitting = ref(false)
 const busyId = ref<string | null>(null)
 
-const dateFormatter = new Intl.DateTimeFormat('es-ES', {
-  dateStyle: 'medium',
-  timeStyle: 'short',
-})
-
 function formatLastAccess(value: string | null) {
-  return value ? dateFormatter.format(new Date(value)) : t('admin.accessNeverUsed')
+  return value ? formatDateTimeShort(value) : t('admin.accessNeverUsed')
 }
 
-function sourceLabel(item: AdminAccessItem) {
+function sourceLabel(item: AdminAccessItemDto) {
   if (item.source === 'both') return t('admin.accessSourceBoth')
   if (item.source === 'env') return t('admin.accessSourceEnv')
   return t('admin.accessSourceDatabase')
@@ -72,7 +57,7 @@ async function addAccess() {
   }
 }
 
-async function toggleAccess(item: AdminAccessItem) {
+async function toggleAccess(item: AdminAccessItemDto) {
   if (!item.databaseId) return
 
   busyId.value = item.id
@@ -94,7 +79,7 @@ async function toggleAccess(item: AdminAccessItem) {
   }
 }
 
-async function deleteAccess(item: AdminAccessItem) {
+async function deleteAccess(item: AdminAccessItemDto) {
   if (!item.databaseId) return
 
   busyId.value = item.id
@@ -121,7 +106,7 @@ async function deleteAccess(item: AdminAccessItem) {
       <p class="text-muted mt-2 max-w-3xl text-sm">{{ t('admin.accessDescription') }}</p>
     </div>
 
-    <div class="grid gap-4 sm:grid-cols-3">
+    <div v-if="!loadFailed" class="grid gap-4 sm:grid-cols-3">
       <div class="border-default bg-default rounded-xl border p-4">
         <p class="text-muted text-sm">{{ t('admin.accessTotal') }}</p>
         <p class="mt-2 text-2xl font-semibold">{{ meta.total }}</p>
@@ -152,7 +137,9 @@ async function deleteAccess(item: AdminAccessItem) {
       </UButton>
     </form>
 
-    <div v-if="pending" class="space-y-3" aria-hidden="true">
+    <ErrorState v-if="loadFailed" :retrying="pending" @retry="refresh()" />
+
+    <div v-else-if="pending && !data" class="space-y-3" aria-hidden="true">
       <USkeleton v-for="n in 3" :key="n" class="h-24 rounded-xl" />
     </div>
 

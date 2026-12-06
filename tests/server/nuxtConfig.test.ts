@@ -12,13 +12,31 @@ interface ServerHandler {
 }
 
 interface SecurityRule {
+  strict?: boolean
   rateLimiter?: false | { tokensPerInterval?: unknown; interval?: unknown }
+  xssValidator?: unknown
+  headers?: { permissionsPolicy?: Record<string, unknown> }
+}
+
+interface RouteRule {
+  security?: SecurityRule
+  ssr?: boolean
+  headers?: Record<string, string>
 }
 
 interface NuxtConfigShape {
   serverHandlers?: ServerHandler[]
   security?: SecurityRule
-  routeRules?: Record<string, { security?: SecurityRule }>
+  routeRules?: Record<string, RouteRule>
+  i18n?: { defaultLocale?: string; locales?: { code: string }[] }
+}
+
+// The parts of nuxt-security's build output that turn `security` into headers.
+// Its package exports only the module entry, so these load by file URL.
+interface NuxtSecurityInternals {
+  defuReplaceArray: (config: object, defaults: object) => SecurityRule
+  defaultSecurityConfig: (serverUrl: string | undefined, strict: boolean) => object
+  headerStringFromObject: (optionKey: string, optionValue: unknown) => string
 }
 
 const rootDir = fileURLToPath(new URL('../../', import.meta.url))
@@ -36,6 +54,21 @@ beforeAll(async () => {
   const mod = (await import(/* @vite-ignore */ configUrl)) as { default: NuxtConfigShape }
   config = mod.default
 })
+
+async function loadNuxtSecurity(): Promise<NuxtSecurityInternals> {
+  const dist = (file: string) =>
+    pathToFileURL(resolve(rootDir, 'node_modules/nuxt-security/dist', file)).href
+  const [merge, defaults, headers] = await Promise.all([
+    import(/* @vite-ignore */ dist('utils/merge.mjs')),
+    import(/* @vite-ignore */ dist('defaultConfig.mjs')),
+    import(/* @vite-ignore */ dist('utils/headers.mjs')),
+  ])
+  return {
+    defuReplaceArray: merge.defuReplaceArray,
+    defaultSecurityConfig: defaults.defaultSecurityConfig,
+    headerStringFromObject: headers.headerStringFromObject,
+  }
+}
 
 function adminAuthHandlers(value: NuxtConfigShape) {
   return (value.serverHandlers ?? []).filter(
@@ -104,5 +137,58 @@ describe('nuxt.config.ts', () => {
     expect(limiter.interval as number).toBeGreaterThan(0)
     expect(limiter.tokensPerInterval).toBeTypeOf('number')
     expect(limiter.tokensPerInterval as number).toBeGreaterThan(0)
+  })
+
+  // nuxt-security's xssValidator JSON-stringifies every GET query and POST
+  // body and answers a bare 400 (no messageKey) when the xss filter changes
+  // anything, so a label such as 'A -> B' or '>50 %' could not be saved
+  // (tests/server/xssValidator.test.ts). Zod validates at the boundary and Vue
+  // escapes on render.
+  it('turns the XSS validator off globally and in every route rule', () => {
+    expect(config.security?.xssValidator).toBe(false)
+    for (const [route, rule] of Object.entries(config.routeRules ?? {})) {
+      expect(rule.security?.xssValidator, route).not.toBeTruthy()
+    }
+  })
+
+  // nuxt-security merges `security` over its defaults with defuReplaceArray,
+  // which adds every default key the config leaves out. Its non-strict
+  // default denies fullscreen (fullscreen=()), which blocks
+  // Element.requestFullscreen() on the projector page.
+  it('sends a Permissions-Policy that allows fullscreen on this origin', async () => {
+    const security = await loadNuxtSecurity()
+    const merged = security.defuReplaceArray(
+      { ...config.security },
+      security.defaultSecurityConfig(undefined, config.security?.strict ?? false)
+    )
+    const header = security.headerStringFromObject(
+      'permissionsPolicy',
+      merged.headers?.permissionsPolicy
+    )
+    const directives = header.split(',').map((directive) => directive.trim())
+    expect(directives).toContain('fullscreen=(self)')
+    expect(directives).toContain('camera=()')
+    expect(directives.filter((directive) => directive.startsWith('fullscreen='))).toHaveLength(1)
+  })
+
+  // /local keeps its state in localStorage, so a server render never matches
+  // the client one. With prefix_except_default every other locale serves the
+  // page under its own prefix too.
+  it('renders the local counter page client-side only, in every locale', () => {
+    const defaultLocale = config.i18n?.defaultLocale
+    const codes = (config.i18n?.locales ?? []).map((locale) => locale.code)
+    expect(defaultLocale).toBeTruthy()
+    expect(codes).toContain(defaultLocale)
+    expect(codes.length).toBeGreaterThan(1)
+
+    const paths = [
+      '/local',
+      ...codes.filter((code) => code !== defaultLocale).map((c) => `/${c}/local`),
+    ]
+    for (const path of paths) {
+      const rule = config.routeRules?.[path]
+      expect(rule?.ssr, path).toBe(false)
+      expect(rule?.headers?.['X-Robots-Tag'], path).toBe('noindex, nofollow, noarchive')
+    }
   })
 })

@@ -1,19 +1,44 @@
-import { EventEmitter } from 'node:events'
-import type { PoolClient } from 'pg'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { EventEmitter } from 'node:events'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { VoteCountUpdateEvent } from '~~/shared/types/sseEvents'
+
+interface FakeClient extends EventEmitter {
+  config: unknown
+  connect: ReturnType<typeof vi.fn>
+  query: ReturnType<typeof vi.fn>
+  end: ReturnType<typeof vi.fn>
+}
 
 const mocks = vi.hoisted(() => ({
   query: vi.fn(),
-  connect: vi.fn(),
   logError: vi.fn(),
+  poolOptions: { connectionString: 'postgres://test', max: 10 },
+  clients: [] as FakeClient[],
+  /** Runs on each new listener client before the module uses it (to script failures). */
+  setupClient: null as ((client: FakeClient) => void) | null,
 }))
 
 // The real module reads DATABASE_URL and builds a pg Pool when imported.
 vi.mock('~~/server/db', () => ({
-  databasePool: { query: mocks.query, connect: mocks.connect },
+  databasePool: { query: mocks.query, options: mocks.poolOptions },
 }))
 vi.mock('~~/server/utils/logger', () => ({ logError: mocks.logError }))
+vi.mock('pg', async () => {
+  const { EventEmitter: Emitter } = await import('node:events')
+  class Client extends Emitter {
+    config: unknown
+    connect = vi.fn().mockResolvedValue(undefined)
+    query = vi.fn().mockResolvedValue({})
+    end = vi.fn().mockResolvedValue(undefined)
+    constructor(config: unknown) {
+      super()
+      this.config = config
+      mocks.clients.push(this as unknown as FakeClient)
+      mocks.setupClient?.(this as unknown as FakeClient)
+    }
+  }
+  return { Client, default: { Client } }
+})
 
 type SSEManager = typeof import('~~/server/utils/sseManager')
 
@@ -65,8 +90,9 @@ function fillProcess(prefix = 'ip') {
 beforeEach(async () => {
   mocks.query.mockReset()
   mocks.query.mockResolvedValue({ rows: [] })
-  mocks.connect.mockReset()
   mocks.logError.mockReset()
+  mocks.clients.length = 0
+  mocks.setupClient = null
   // Caps, subscribers and listener state live at module level: reload it.
   vi.resetModules()
   sse = await import('~~/server/utils/sseManager')
@@ -187,19 +213,20 @@ describe('SSE publish path', () => {
 })
 
 describe('SSE PostgreSQL relay', () => {
-  function fakeClient() {
-    const client = Object.assign(new EventEmitter(), {
-      query: vi.fn().mockResolvedValue({}),
-      release: vi.fn(),
-    })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  function lastClient() {
+    const client = mocks.clients.at(-1)
+    if (!client) throw new Error('no listener client was created')
     return client
   }
 
   async function startListener() {
-    const client = fakeClient()
-    mocks.connect.mockResolvedValue(client as unknown as PoolClient)
     await sse.startSSEPostgresListener()
-    return client
+    return lastClient()
   }
 
   function notify(client: EventEmitter, payload: unknown) {
@@ -209,8 +236,21 @@ describe('SSE PostgreSQL relay', () => {
     })
   }
 
-  it('listens on the recuento_sse channel', async () => {
+  /** Fake timers with jitter pinned to its maximum, so delays are exact powers of two. */
+  function useReconnectClock() {
+    vi.useFakeTimers()
+    vi.spyOn(Math, 'random').mockReturnValue(1)
+  }
+
+  it('listens on recuento_sse with its own client built from the pool settings', async () => {
     const client = await startListener()
+    expect(mocks.clients).toHaveLength(1)
+    expect(client.config).toMatchObject({
+      ...mocks.poolOptions,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 10_000,
+    })
+    expect(client.connect).toHaveBeenCalledTimes(1)
     expect(client.query).toHaveBeenCalledWith('LISTEN recuento_sse')
   })
 
@@ -261,21 +301,142 @@ describe('SSE PostgreSQL relay', () => {
   it('connects only once when started twice', async () => {
     await startListener()
     await sse.startSSEPostgresListener()
-    expect(mocks.connect).toHaveBeenCalledTimes(1)
+    expect(mocks.clients).toHaveLength(1)
   })
 
-  it('logs a failed start and allows a retry', async () => {
-    const error = new Error('no connection')
-    mocks.connect.mockRejectedValueOnce(error)
+  it('reconnects with a fresh client after a connection error', async () => {
+    useReconnectClock()
+    const first = await startListener()
+    const error = new Error('terminating connection due to administrator command')
+
+    first.emit('error', error)
+    await flush()
+
+    expect(mocks.logError).toHaveBeenCalledTimes(1)
+    expect(mocks.logError).toHaveBeenCalledWith('sse.listener', error)
+    expect(first.end).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(999)
+    expect(mocks.clients).toHaveLength(1)
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(mocks.clients).toHaveLength(2)
+    const second = lastClient()
+    expect(second.query).toHaveBeenCalledWith('LISTEN recuento_sse')
+
+    // The new client relays; the dead one no longer does.
+    const handler = vi.fn()
+    sse.onSSEEvent(handler)
+    const json = JSON.stringify(countUpdate())
+    notify(first, { type: 'vote-count-update', voteId: 'vote1', json, origin: 'other' })
+    expect(handler).not.toHaveBeenCalled()
+    notify(second, { type: 'vote-count-update', voteId: 'vote1', json, origin: 'other' })
+    expect(handler).toHaveBeenCalledTimes(1)
+  })
+
+  it('reconnects after the connection ends unexpectedly', async () => {
+    useReconnectClock()
+    const first = await startListener()
+
+    first.emit('end')
+    await vi.advanceTimersByTimeAsync(1000)
+
+    expect(mocks.logError).toHaveBeenCalledWith('sse.listener', expect.any(Error))
+    expect(mocks.clients).toHaveLength(2)
+    expect(lastClient().query).toHaveBeenCalledWith('LISTEN recuento_sse')
+  })
+
+  it('handles error followed by end as one drop: one log, one new client, one LISTEN', async () => {
+    useReconnectClock()
+    const first = await startListener()
+
+    first.emit('error', new Error('connection reset'))
+    first.emit('end')
+    // Ending a broken client can emit again; it must not crash or count twice.
+    expect(() => first.emit('error', new Error('again'))).not.toThrow()
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    expect(mocks.logError).toHaveBeenCalledTimes(1)
+    expect(mocks.clients).toHaveLength(2)
+    const listens = mocks.clients.flatMap((client) =>
+      client.query.mock.calls.filter(([sql]) => sql === 'LISTEN recuento_sse')
+    )
+    expect(listens).toHaveLength(2)
+  })
+
+  it('does not open a second client when started again while waiting to reconnect', async () => {
+    useReconnectClock()
+    const first = await startListener()
+    first.emit('error', new Error('drop'))
+    await flush()
+
     await sse.startSSEPostgresListener()
-    expect(mocks.logError).toHaveBeenCalledWith('sse.listener.start', error)
+    expect(mocks.clients).toHaveLength(1)
 
-    const client = await startListener()
-    expect(mocks.connect).toHaveBeenCalledTimes(2)
-    expect(client.query).toHaveBeenCalledWith('LISTEN recuento_sse')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(mocks.clients).toHaveLength(2)
   })
 
-  it('releases the listener client and calls shutdown handlers on shutdown', async () => {
+  it('retries a failed start with a backoff that doubles up to 30 s and resets after LISTEN', async () => {
+    useReconnectClock()
+    let failuresLeft = 7
+    mocks.setupClient = (client) => {
+      if (failuresLeft > 0) {
+        failuresLeft--
+        client.connect.mockRejectedValue(new Error('ECONNREFUSED'))
+      }
+    }
+
+    await sse.startSSEPostgresListener()
+    expect(mocks.logError).toHaveBeenLastCalledWith('sse.listener.start', expect.any(Error))
+    expect(mocks.clients[0]!.end).toHaveBeenCalled()
+
+    const expectedDelays = [1000, 2000, 4000, 8000, 16_000, 30_000, 30_000]
+    for (const [index, delay] of expectedDelays.entries()) {
+      await vi.advanceTimersByTimeAsync(delay - 1)
+      expect(mocks.clients).toHaveLength(index + 1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(mocks.clients).toHaveLength(index + 2)
+    }
+    expect(lastClient().query).toHaveBeenCalledWith('LISTEN recuento_sse')
+
+    // A drop after a successful LISTEN starts again from 1 s.
+    lastClient().emit('error', new Error('drop'))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(mocks.clients).toHaveLength(expectedDelays.length + 2)
+  })
+
+  it('ends the client and retries when LISTEN fails', async () => {
+    useReconnectClock()
+    mocks.setupClient = (client) => {
+      if (mocks.clients.length === 1) client.query.mockRejectedValue(new Error('LISTEN failed'))
+    }
+
+    const first = await startListener()
+    expect(first.end).toHaveBeenCalledTimes(1)
+    expect(mocks.logError).toHaveBeenCalledWith('sse.listener.start', expect.any(Error))
+
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(mocks.clients).toHaveLength(2)
+    expect(lastClient().query).toHaveBeenCalledWith('LISTEN recuento_sse')
+  })
+
+  it('keeps local delivery working while the relay is down', async () => {
+    useReconnectClock()
+    const first = await startListener()
+    first.emit('error', new Error('drop'))
+    await flush()
+
+    const handler = vi.fn()
+    sse.onSSEEvent(handler)
+    sse.emitVoteUpdate(countUpdate())
+
+    expect(handler).toHaveBeenCalledTimes(1)
+    expect(mocks.clients).toHaveLength(1)
+  })
+
+  it('ends the listener client and calls shutdown handlers on shutdown', async () => {
+    useReconnectClock()
     const client = await startListener()
     const onShutdown = vi.fn()
     sse.onSSEShutdown(onShutdown)
@@ -284,11 +445,75 @@ describe('SSE PostgreSQL relay', () => {
     await flush()
 
     expect(onShutdown).toHaveBeenCalledTimes(1)
-    expect(client.query).toHaveBeenCalledWith('UNLISTEN recuento_sse')
-    expect(client.release).toHaveBeenCalledTimes(1)
+    expect(client.end).toHaveBeenCalledTimes(1)
+
+    // The end that shutdown causes is not a drop: no log, no reconnect.
+    client.emit('end')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(mocks.logError).not.toHaveBeenCalled()
+    expect(mocks.clients).toHaveLength(1)
 
     // Handlers run once: a second shutdown does not call them again.
     sse.broadcastSSEShutdown()
     expect(onShutdown).toHaveBeenCalledTimes(1)
+
+    // Nor does a start after shutdown open a client.
+    await sse.startSSEPostgresListener()
+    expect(mocks.clients).toHaveLength(1)
+  })
+
+  it('cancels a pending reconnect on shutdown', async () => {
+    useReconnectClock()
+    const first = await startListener()
+    first.emit('error', new Error('drop'))
+    await flush()
+
+    sse.broadcastSSEShutdown()
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    expect(mocks.clients).toHaveLength(1)
+  })
+
+  it('ends a client whose connect was still in flight when shutdown started', async () => {
+    useReconnectClock()
+    let resolveConnect = () => {}
+    mocks.setupClient = (client) => {
+      if (mocks.clients.length === 2) {
+        client.connect.mockReturnValue(
+          new Promise<void>((resolve) => {
+            resolveConnect = resolve
+          })
+        )
+      }
+    }
+    const first = await startListener()
+    first.emit('error', new Error('drop'))
+    await vi.advanceTimersByTimeAsync(1000)
+    const second = lastClient()
+    expect(second.connect).toHaveBeenCalledTimes(1)
+
+    sse.broadcastSSEShutdown()
+    resolveConnect()
+    await flush()
+
+    expect(second.query).not.toHaveBeenCalled()
+    expect(second.end).toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(mocks.clients).toHaveLength(2)
+  })
+})
+
+describe('SSE relay reconnect delay', () => {
+  it('doubles from 1 s and stays at 30 s', () => {
+    const delays = [0, 1, 2, 3, 4, 5, 6, 20, 100].map((attempt) =>
+      sse.getSSERelayReconnectDelay(attempt, 1)
+    )
+    expect(delays).toEqual([1000, 2000, 4000, 8000, 16_000, 30_000, 30_000, 30_000, 30_000])
+  })
+
+  it('jitters each delay between half and all of it', () => {
+    expect(sse.getSSERelayReconnectDelay(0, 0)).toBe(500)
+    expect(sse.getSSERelayReconnectDelay(3, 0.5)).toBe(6000)
+    expect(sse.getSSERelayReconnectDelay(10, 0)).toBe(15_000)
   })
 })

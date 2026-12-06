@@ -1,6 +1,6 @@
 import { and, asc, eq, isNull } from 'drizzle-orm'
-import { db } from '../db'
-import { votes, voteOptions, events } from '../db/schema'
+import { db } from '#db'
+import { votes, voteOptions, events } from '#db/schema'
 import { logError } from './logger'
 import { emitVoteUpdate } from './sseManager'
 

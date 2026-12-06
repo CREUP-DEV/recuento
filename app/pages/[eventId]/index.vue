@@ -3,11 +3,13 @@ import { calculateWinners } from '~~/shared/utils/winnerCalculation'
 
 const { t } = useI18n()
 const localePath = useLocalePath()
-const { formatDate } = useLocaleFormatting()
+const { formatDateRange } = useLocaleFormatting()
 const route = useRoute()
 const eventParam = route.params.eventId as string
 
 const { data, error, status, refresh } = await useFetch(`/api/events/${eventParam}`)
+// An SSE-triggered refresh that fails keeps the event on screen.
+useLastGoodData(data)
 const ev = computed(() => data.value?.data)
 const eventId = computed(() => ev.value?.id ?? eventParam)
 const eventSlug = computed(() => ev.value?.slug ?? eventParam)
@@ -38,8 +40,10 @@ function getVoteWinnerIds(vote: {
   ]
 }
 
-if (!ev.value && status.value !== 'pending') {
-  throw createError({ statusCode: 404, statusMessage: t('errors.eventNotFound') })
+// Only a missing event is a 404 (error.vue on SSR, the app.vue boundary on
+// client navigation); any other failure shows an error with a retry.
+if (!ev.value && isNotFoundFetchError(error.value)) {
+  throw createError({ status: 404, data: { messageKey: 'errors.eventNotFound' } })
 }
 
 useSeoMeta({
@@ -79,12 +83,16 @@ onMounted(async () => {
   <div v-if="ev" class="animate-fade-slide-up">
     <!-- Banner hero -->
     <div v-if="ev.banner" class="bg-muted relative aspect-7/2 w-full overflow-hidden">
-      <NuxtImg
+      <!-- Decorative: the event name is the heading below. A plain img, since
+           NuxtImg adds an inline onerror during SSR that the CSP blocks. -->
+      <img
         :src="ev.banner"
-        :alt="ev.name"
+        alt=""
         class="size-full object-cover"
         width="1400"
         height="400"
+        loading="eager"
+        decoding="async"
       />
       <div class="absolute inset-0 bg-linear-to-t from-black/60 to-transparent" />
       <div class="absolute inset-x-0 bottom-0 p-6 sm:p-8 lg:p-12">
@@ -93,8 +101,8 @@ onMounted(async () => {
         >
           {{ ev.name }}
         </h1>
-        <p class="mt-2 text-white/80">
-          {{ formatDate(ev.startDate) }} - {{ formatDate(ev.endDate) }}
+        <p class="mt-2 text-white/90">
+          {{ formatDateRange(ev.startDate, ev.endDate) }}
         </p>
       </div>
     </div>
@@ -104,7 +112,7 @@ onMounted(async () => {
       <h1 class="font-heading text-3xl font-bold tracking-tight sm:text-4xl">
         {{ ev.name }}
       </h1>
-      <p class="text-muted mt-2">{{ formatDate(ev.startDate) }} - {{ formatDate(ev.endDate) }}</p>
+      <p class="text-muted mt-2">{{ formatDateRange(ev.startDate, ev.endDate) }}</p>
     </div>
 
     <!-- Votes -->
@@ -126,7 +134,7 @@ onMounted(async () => {
           >
             <span
               v-if="vote.open"
-              class="size-2 shrink-0 rounded-full bg-green-500"
+              class="bg-success size-2 shrink-0 rounded-full"
               aria-hidden="true"
             />
             <span class="truncate">{{ vote.name }}</span>
@@ -198,7 +206,7 @@ onMounted(async () => {
     </div>
   </div>
 
-  <div v-else-if="error" class="py-24 text-center">
-    <UAlert color="error" :title="t('common.error')" />
-  </div>
+  <UContainer v-else class="py-16">
+    <ErrorState :retrying="status === 'pending'" @retry="refresh()" />
+  </UContainer>
 </template>

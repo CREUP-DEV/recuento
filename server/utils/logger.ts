@@ -5,8 +5,10 @@ interface LogMeta {
 }
 
 interface LogEvent {
+  // The index signature lets an H3Event's context (which may hold anything) through.
   context?: {
     requestId?: string
+    [key: string]: unknown
   }
   headers?: Headers | { get(name: string): string | null | undefined }
   method?: string

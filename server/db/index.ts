@@ -1,16 +1,16 @@
 import 'dotenv/config'
 import { Pool } from 'pg'
 import { drizzle } from 'drizzle-orm/node-postgres'
-import {
-  ConfigError,
-  requireConfigPositiveInt,
-  requireConfigString,
-} from '../../shared/utils/config'
-import { logError } from '../utils/logger'
+import { APP_TIME_ZONE } from '~~/shared/constants/time'
+import { ConfigError, requireConfigPositiveInt, requireConfigString } from '~~/shared/utils/config'
+import { logError } from '#server-utils/logger'
 import * as schema from './schema'
 
 const connectionString = requireConfigString(process.env.DATABASE_URL, 'DATABASE_URL')
-const databaseTimeZone = process.env.TZ?.trim() || 'Europe/Madrid'
+// Always APP_TIME_ZONE, whatever the process TZ (which only affects log
+// timestamps): naive dates are validated (server/validation/events.ts), stored
+// and shown in that one zone.
+const databaseTimeZone = APP_TIME_ZONE
 
 function resolveDatabaseMaxConnections() {
   const rawValue = process.env.DATABASE_MAX_CONNECTIONS

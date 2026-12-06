@@ -8,7 +8,8 @@ Página pública para consultar en tiempo real y en histórico los resultados de
 - Panel de administración para gestionar eventos, votaciones y opciones de voto.
 - Conteo de votos con botones +1/-1 y atajos de teclado.
 - Votaciones temporales que cualquiera puede crear y gestionar sin guardarse ni sincronizarse con otros usuarios.
-- Banners de evento con redimensionado automático (1400×400px → WebP).
+- Banners de evento recortados a 1400×400 px y convertidos a WebP al subirlos.
+- Modo proyector: la votación a pantalla completa, con letra que se adapta a la pantalla y sin que se apague.
 - Internacionalización (es por defecto, en-GB secundario).
 - Modo oscuro.
 - Accesibilidad (skip links, semántica, `prefers-reduced-motion`).
@@ -20,7 +21,6 @@ Página pública para consultar en tiempo real y en histórico los resultados de
 - Nuxt 4 + Nitro
 - Nuxt UI v4 + Tailwind CSS 4
 - `@nuxtjs/i18n`
-- `@nuxt/image`
 - PostgreSQL + Drizzle ORM
 - `better-auth` con Google OAuth para el panel de administración
 - SSE (Server-Sent Events) para actualizaciones en tiempo real
@@ -29,18 +29,30 @@ Página pública para consultar en tiempo real y en histórico los resultados de
 ## Desarrollo local
 
 ```sh
+corepack enable          # usa la versión de pnpm fijada en package.json
 pnpm install
+cp .env.example .env     # y rellena los valores
 docker compose up -d postgres adminer
-pnpm db:generate
 pnpm db:migrate
 pnpm dev
 ```
 
+`pnpm db:generate` solo hace falta después de cambiar `server/db/schema.ts`: en una instalación nueva crearía una migración sobrante.
+
 Requisitos:
 
 - Node.js 24 o superior
-- `pnpm`
+- pnpm 12 (`packageManager` en `package.json`; con `corepack enable` se usa esa versión)
 - Docker y Docker Compose
+
+### Google OAuth en local
+
+Para entrar al panel en local, crea un cliente OAuth de tipo «Aplicación web» en Google Cloud con:
+
+- origen autorizado: `http://localhost:3000`
+- URI de redirección: `http://localhost:3000/api/auth/callback/google`
+
+Pon su ID y su secreto en `GOOGLE_CLIENT_ID` y `GOOGLE_CLIENT_SECRET`, y tu cuenta de Google en `ADMIN_EMAILS`. Las cuentas que no estén en la lista de administradores no pueden iniciar sesión.
 
 ## Variables de entorno
 
@@ -62,14 +74,17 @@ Mínimas:
 
 Opcionales:
 
-| Variable                   | Descripción                         | Default         |
-| -------------------------- | ----------------------------------- | --------------- |
-| `TZ`                       | Zona horaria                        | `Europe/Madrid` |
-| `DATABASE_MAX_CONNECTIONS` | Máximo de conexiones al pool de BD  | `10`            |
-| `NUXT_UMAMI_HOST`          | Host de Umami para analítica        | —               |
-| `NUXT_UMAMI_ID`            | ID del sitio en Umami               | —               |
-| `NUXT_UMAMI_TAG`           | Nombre del data attribute de Umami  | —               |
-| `NUXT_CSP_REPORT_URI`      | Endpoint opcional para reportes CSP | —               |
+| Variable                   | Descripción                                                                                                                                        | Default          |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
+| `TZ`                       | Zona horaria del proceso: solo afecta a las horas de los logs. Las fechas y la sesión de PostgreSQL usan siempre `Europe/Madrid` (`APP_TIME_ZONE`) | `Europe/Madrid`  |
+| `DATABASE_MAX_CONNECTIONS` | Máximo de conexiones al pool de BD (cada instancia abre 1 más para el relé SSE)                                                                    | `10`             |
+| `APP_BANNERS_DIR`          | Carpeta donde se guardan los banners                                                                                                               | `public/banners` |
+| `APP_PORT`                 | Puerto del host en el compose de producción (solo en `127.0.0.1`)                                                                                  | `3000`           |
+| `BETTER_AUTH_URL`          | Origen para Better Auth si difiere de `NUXT_SITE_URL` (después prueba `SITE_URL`)                                                                  | `NUXT_SITE_URL`  |
+| `NUXT_UMAMI_HOST`          | Host de Umami para analítica                                                                                                                       | —                |
+| `NUXT_UMAMI_ID`            | ID del sitio en Umami                                                                                                                              | —                |
+| `NUXT_UMAMI_TAG`           | Nombre del data attribute de Umami                                                                                                                 | —                |
+| `NUXT_CSP_REPORT_URI`      | Endpoint opcional para reportes CSP                                                                                                                | —                |
 
 Variables útiles en local:
 
@@ -101,7 +116,7 @@ Variables útiles en local:
 
 El despliegue recomendado es:
 
-- build local con `deploy.sh` (se niega si hay una votación abierta)
+- build local con `deploy.sh`, que antes pasa `pnpm verify` y se niega si hay una votación abierta, si hay cambios sin commit (salvo con `--allow-dirty`) o si el origen público no es `https://`
 - push a GHCR reutilizando la sesión actual de Docker
 - `docker compose pull` + copia de la base de datos + migraciones + restart en el VPS
 

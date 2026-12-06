@@ -7,6 +7,9 @@ Archivos de referencia:
 - `deploy.sh`
 - `docker-compose.production.example.yml`
 - `deploy/nginx/recuento.production.example.conf`
+- `deploy/nginx/maintenance.html`
+
+Topología: Recuento puede ser un servicio de un Compose raíz que ya aporte PostgreSQL y un contenedor NGINX que hace de proxy y gestiona TLS. `deploy.sh` solo toca el servicio de Recuento, arranca PostgreSQL si está parado (sin recrearlo nunca) y recarga NGINX al final.
 
 ## Requisitos
 
@@ -18,12 +21,12 @@ Local:
 - acceso a GHCR
 - Node.js 24 o superior, que también usa la comprobación de votación abierta
 - `pnpm` (la versión de `packageManager`) con las dependencias instaladas (`pnpm install`): `deploy.sh` ejecuta `pnpm verify` antes del build (`DEPLOY_SKIP_VERIFY=1` se lo salta)
+- un árbol de trabajo limpio: `deploy.sh` no despliega si `git status --porcelain --untracked-files=normal` muestra cambios, también archivos sin seguimiento, aunque tu configuración de git tenga `status.showUntrackedFiles=no` (la imagen se construye con todo el árbol). Las notas locales que no quieras versionar van en `.git/info/exclude`. `--allow-dirty` lo permite (ver «Desplegar»)
 
 VPS:
 
 - Docker Engine + Compose
-- NGINX
-- `certbot`
+- un Compose con PostgreSQL y un proxy NGINX que gestione TLS (el Compose raíz o una instalación independiente con `docker-compose.production.example.yml`)
 
 ## Lo mínimo que debes tener
 
@@ -42,13 +45,13 @@ NUXT_UMAMI_ID=<site-id>
 # Solo si el compose remoto vive fuera de REMOTE_DIR
 COMPOSE_DIR=/ruta/donde-esta-el-compose
 
-# Solo si el servicio app no se llama "app"
-COMPOSE_APP_SERVICE=app
+# Servicio de Recuento en el Compose (por defecto "recuento-app")
+COMPOSE_APP_SERVICE=recuento-app
 
-# Solo si hay un servicio PostgreSQL en ese compose
+# El PostgreSQL compartido del Compose raíz
 COMPOSE_POSTGRES_SERVICE=postgres
 
-# Solo si NGINX vive en el mismo Compose y quieres recargarlo tras recrear la app
+# El contenedor NGINX compartido, que se recarga tras recrear la app
 COMPOSE_NGINX_SERVICE=nginx
 
 # Solo si quieres forzar login explícito desde el script
@@ -75,14 +78,15 @@ DEPLOY_DB_BACKUP_RETENTION=10
 
 Importante:
 
-- `COMPOSE_APP_SERVICE` y `COMPOSE_POSTGRES_SERVICE` son nombres de servicio de Compose, no `container_name`.
+- `COMPOSE_APP_SERVICE` y `COMPOSE_POSTGRES_SERVICE` son nombres de servicio de Compose, no `container_name`. El valor por defecto de `COMPOSE_APP_SERVICE` es `recuento-app`, el nombre del servicio en `docker-compose.production.example.yml`; si tu Compose lo llama de otra forma (antes el ejemplo usaba `app`), defínelo. Si actualizas una instalación cuyo servicio aún se llama `app`, lee "Actualizar desde el servicio `app`" más abajo.
+- `NUXT_SITE_URL` (o `NUXT_DEPLOY_SITE_URL`, si está definida) debe empezar por `https://`: se incrusta en la imagen y de ella salen la callback de Google, las cookies y la comprobación de origen del admin. `deploy.sh` se niega a construir con otra URL, aparte de la comprobación de votación abierta.
 - `COMPOSE_DIR` puede apuntar al directorio del proyecto o a un Compose raíz que incluya varios proyectos con `include`.
 - En el Compose raíz, `COMPOSE_POSTGRES_SERVICE` es el PostgreSQL de ese Compose: `deploy.sh` solo lo arranca si está parado (`up -d --no-recreate --wait`), y lanza la migración y la app con `--no-deps`, para no recrearlo nunca aunque su configuración haya cambiado. Después espera hasta 150 s a que la app esté `healthy`.
 - Todos los `docker compose` del script remoto leen de `/dev/null` (el script llega por la entrada estándar y un `exec` sin eso se comía el resto), y `deploy.sh` termina con error si el lado remoto no llega al final.
 - Cuando se usa un Compose raíz compartido, `deploy.sh` opera solo sobre `COMPOSE_APP_SERVICE`; no ejecutes `docker compose up -d` global.
 - La imagen se referencia como `${RECUENTO_IMAGE:-…}`, nunca como un `${IMAGE}` genérico, para que no colisione en un `.env` compartido. `deploy.sh` ya exporta `RECUENTO_IMAGE`.
 - Si usas PostgreSQL externo, normalmente no necesitas `COMPOSE_POSTGRES_SERVICE`.
-- Si NGINX corre como servicio del mismo Compose, deja `COMPOSE_NGINX_SERVICE` definido para recargarlo tras recrear la app. Esto evita que conserve DNS interno antiguo del contenedor recreado.
+- `COMPOSE_NGINX_SERVICE` es el contenedor NGINX compartido: `deploy.sh` lo recarga tras recrear la app si existe en el Compose. El vhost de ejemplo ya resuelve el nombre del servicio en cada petición, así que la recarga es una red de seguridad para otros vhosts que no lo hagan.
 - Si ya hiciste `docker login ghcr.io` en local, no pongas `GHCR_USERNAME` ni `GHCR_TOKEN` en `.env`.
 - `NUXT_SITE_URL` y la configuración de Umami se inyectan en el build local de Nuxt. Si solo las defines en el `.env` del VPS, la imagen ya saldrá sin esa configuración.
 - `DEPLOY_IMAGE_RETENTION` controla cuántas imágenes Docker de `IMAGE_NAME` se conservan en el VPS. Por defecto mantiene 2. La limpieza nunca borra la imagen en marcha ni la de `.recuento-previous-image` (el destino del rollback). Usa `0` para desactivarla.
@@ -109,11 +113,30 @@ mkdir -p /ruta/al/proyecto/recuento/data/banners
 sudo chown -R 1000:1000 /ruta/al/proyecto/recuento/data
 ```
 
+La app corre como el usuario `1000` y escribe ahí los banners. Si el directorio no existe, Docker lo crea como `root` y todas las subidas fallan; `deploy.sh` lo comprueba antes de migrar o recrear nada y se detiene con el `chown` que falta.
+
 Copia el compose de ejemplo y ajústalo:
 
 ```bash
 scp docker-compose.production.example.yml usuario@servidor:/ruta/al/proyecto/recuento/docker-compose.yml
 ```
+
+En el Compose raíz compartido usa solo el servicio `recuento-app`: quita el servicio `postgres` y su volumen (son para una instalación independiente) y haz que `depends_on` apunte al PostgreSQL compartido. El ejemplo limita la app a 512 MB y 1 CPU (`deploy.resources.limits`) y fija `NODE_OPTIONS=--max-old-space-size=384`, alrededor del 75 % del límite, para que V8 libere memoria antes de que el kernel mate el contenedor. Si cambias el límite, ajusta las dos cosas.
+
+### Actualizar desde el servicio `app`
+
+Hasta ahora el ejemplo llamaba `app` al servicio, con el mismo `container_name: recuento-app`. Si cambias el nombre del servicio en una instalación que ya corre, el contenedor viejo (servicio `app`) sigue ocupando el nombre `recuento-app` y `docker compose up -d recuento-app` falla. Elige una de dos:
+
+- Mantén el servicio con el nombre `app` en tu Compose y pon `COMPOSE_APP_SERVICE=app` en el `.env` local.
+- O cambia al nombre nuevo y, fuera de una votación (la app queda caída hasta que termine el despliegue), borra una vez en el VPS el contenedor viejo por su nombre y despliega:
+
+  ```bash
+  docker rm -f recuento-app
+  ```
+
+  Bórralo por nombre de contenedor: con el Compose nuevo, `docker compose stop app` ya no encuentra el servicio. No uses `docker compose up -d --remove-orphans`: en el Compose raíz compartido es un `up` global.
+
+`deploy.sh` lo comprueba antes de descargar la imagen, hacer la copia o migrar (y antes de recrear en un rollback): si el contenedor con el `container_name` de la app pertenece a otro servicio, se detiene sin tocar nada y muestra estas dos salidas.
 
 ## `.env` de producción
 
@@ -130,7 +153,7 @@ DATABASE_URL=postgresql://usuario:password@host:5432/recuento?schema=public
 APP_PORT=3000
 APP_BANNERS_DIR=./data/banners
 APPLY_MIGRATIONS_ON_DEPLOY=true
-COMPOSE_APP_SERVICE=app
+COMPOSE_APP_SERVICE=recuento-app
 COMPOSE_POSTGRES_SERVICE=postgres
 COMPOSE_NGINX_SERVICE=nginx
 ```
@@ -152,25 +175,30 @@ En Google Cloud:
 
 ## NGINX
 
-Usa `deploy/nginx/recuento.production.example.conf` como base.
+El proxy es el contenedor NGINX del Compose raíz compartido. Usa `deploy/nginx/recuento.production.example.conf` como vhost de Recuento en ese contenedor: llega a la app por la red de Compose con el nombre del servicio (`recuento-app:3000`), no por `127.0.0.1`, que dentro del contenedor es el propio NGINX.
 
 Puntos obligatorios:
 
+- `resolver 127.0.0.11` (el DNS interno de Docker) y `proxy_pass $upstream` con una variable: NGINX resuelve el nombre en cada petición, así que arranca aunque la app esté parada y sigue a la IP nueva cuando un despliegue recrea el contenedor. Si el servicio no se llama `recuento-app`, cambia `set $upstream`
 - `X-Forwarded-For $remote_addr`
 - `Host $host` y `X-Forwarded-Proto $scheme`: la comprobación de origen de las mutaciones de admin compara la cabecera `Origin` con la URL que reconstruye a partir de ellas; sin ellas, cada +1/-1 de la Mesa responde 403
-- `proxy_buffering off` para `/api/sse/`
-- bloquear `/health`
+- `proxy_set_header Connection ""`: limpia la cabecera `Connection` (no hay WebSocket, así que tampoco `Upgrade`). No activa keep-alive hacia la app: un `proxy_pass` con variable, resuelto en cada petición, no tiene pool `keepalive`, así que NGINX abre una conexión nueva a la app en cada petición
+- `proxy_buffering off` y `gzip off` para `/api/sse/`; `gzip` para JSON, JS, CSS y SVG en el resto
+- bloquear `/health` (responde 404)
 - servir la app en HTTPS
 
-Instalación típica:
+Mientras la app no responde (un despliegue, un reinicio), NGINX devuelve 502/504 y, con `error_page`, sirve `deploy/nginx/maintenance.html`, una página estática en español e inglés que se recarga sola. Móntala en el contenedor NGINX en la ruta del `root` del bloque `location = /recuento-maintenance.html`. Las respuestas 503 de la propia app pasan sin cambios, porque `proxy_intercept_errors` sigue desactivado.
+
+Certificados: los gestiona ese NGINX. Las rutas de `ssl_certificate` y `ssl_certificate_key` del ejemplo (`/etc/nginx/certs/recuento.creup.es/…`) son un marcador: cámbialas por la ruta donde ese contenedor monta los certificados de `recuento.creup.es`, y da de alta el dominio en la herramienta que use para emitirlos y renovarlos.
+
+Instalación típica: copia el vhost (y la página de mantenimiento) a la carpeta que el contenedor NGINX monta para su configuración, comprueba la sintaxis y recarga:
 
 ```bash
-scp deploy/nginx/recuento.production.example.conf usuario@servidor:/tmp/recuento.conf
+scp deploy/nginx/recuento.production.example.conf usuario@servidor:/ruta/del/compose/<config-nginx>/recuento.conf
+scp deploy/nginx/maintenance.html usuario@servidor:/ruta/del/compose/<html-nginx>/recuento/recuento-maintenance.html
 ssh usuario@servidor
-sudo mv /tmp/recuento.conf /etc/nginx/sites-available/recuento
-sudo ln -sf /etc/nginx/sites-available/recuento /etc/nginx/sites-enabled/recuento
-sudo nginx -t && sudo systemctl reload nginx
-sudo certbot --nginx -d recuento.creup.es --non-interactive --agree-tos -m admin@creup.es
+cd /ruta/del/compose
+docker compose exec nginx nginx -t && docker compose exec nginx nginx -s reload
 ```
 
 ## Desplegar
@@ -179,20 +207,30 @@ sudo certbot --nginx -d recuento.creup.es --non-interactive --agree-tos -m admin
 bash ./deploy.sh
 ```
 
+Con cambios sin commit (una urgencia, una prueba):
+
+```bash
+bash ./deploy.sh --allow-dirty
+```
+
+Esa imagen se etiqueta `<sha>-dirty-<fecha UTC>` (por ejemplo `4fa1da1-dirty-20261206T101500Z`) y no mueve `:latest`: la etiqueta `<sha>` solo nombra siempre ese commit tal cual. `--allow-dirty` no vale con `--rollback`.
+
 El script:
 
-1. ejecuta `pnpm verify` (lint, formato, tipos y tests) sobre el árbol de trabajo con el que se construye la imagen; si falla, no despliega (`DEPLOY_SKIP_VERIFY=1` se lo salta)
-2. comprueba en `NUXT_DEPLOY_SITE_URL/api/votes/active` (o `NUXT_SITE_URL` si la primera no está definida) que no haya una votación abierta (ver más abajo)
-3. construye la imagen en local
-4. publica la imagen en GHCR usando la sesión actual de Docker o un login explícito si `GHCR_LOGIN=true`
-5. vuelve a comprobar que no haya una votación abierta, porque el build tarda minutos
-6. conecta por SSH
-7. hace `docker compose pull` solo del servicio app
-8. si las migraciones están activadas: vuelca la base de datos (`DEPLOY_DB_BACKUP`) y después migra; si el volcado falla o sale vacío, no migra ni despliega
-9. apunta en `.recuento-previous-image` la imagen que estaba en marcha, fijada por su digest del registro (`…/recuento@sha256:…`) para que una etiqueta movida, como `:latest`, no apunte a la build nueva. Solo si estaba `healthy` (o no tiene healthcheck); si no, conserva el destino de rollback anterior, para que arreglar un despliegue fallido sin volver atrás no convierta la imagen rota en el destino
-10. recrea solo el servicio app y espera a que esté `healthy`
-11. recarga NGINX si `COMPOSE_NGINX_SERVICE` existe en el Compose
-12. borra imágenes antiguas de `IMAGE_NAME` en el VPS, conservando `DEPLOY_IMAGE_RETENTION`
+1. comprueba que la URL del sitio que se incrusta en la imagen (`NUXT_DEPLOY_SITE_URL` o `NUXT_SITE_URL`) empiece por `https://` y que el árbol de trabajo esté limpio (o que se haya pasado `--allow-dirty`); si no, termina antes de nada más
+2. ejecuta `pnpm verify` (lint, formato, tipos y tests) sobre el árbol de trabajo con el que se construye la imagen; si falla, no despliega (`DEPLOY_SKIP_VERIFY=1` se lo salta)
+3. comprueba en `NUXT_DEPLOY_SITE_URL/api/votes/active` (o `NUXT_SITE_URL` si la primera no está definida) que no haya una votación abierta (ver más abajo)
+4. construye la imagen en local
+5. publica la imagen en GHCR usando la sesión actual de Docker o un login explícito si `GHCR_LOGIN=true`, con la etiqueta `<sha>` y `:latest` (con `--allow-dirty`, solo `<sha>-dirty-<fecha UTC>`)
+6. vuelve a comprobar que no haya una votación abierta, porque el build tarda minutos
+7. conecta por SSH
+8. comprueba que el `container_name` de la app no lo tenga un contenedor de otro servicio (ver «Actualizar desde el servicio `app`»); si lo tiene, se detiene sin tocar nada. Después hace `docker compose pull` solo del servicio app
+9. comprueba, con un contenedor desechable de la imagen nueva, que el usuario de la app (uid `1000`) puede escribir en `APP_BANNERS_DIR`; si no, se detiene antes de migrar e indica el `chown`. Si `APP_BANNERS_DIR` no está definida o no es un montaje, avisa: los banners se perderían al recrear el contenedor
+10. si las migraciones están activadas: vuelca la base de datos (`DEPLOY_DB_BACKUP`) y después migra; si el volcado falla o sale vacío, no migra ni despliega
+11. apunta en `.recuento-previous-image` la imagen que estaba en marcha, fijada por su digest del registro (`…/recuento@sha256:…`) para que una etiqueta movida, como `:latest`, no apunte a la build nueva. Solo si estaba `healthy` (o no tiene healthcheck); si no, conserva el destino de rollback anterior, para que arreglar un despliegue fallido sin volver atrás no convierta la imagen rota en el destino
+12. recrea solo el servicio app y espera a que esté `healthy`
+13. recarga el NGINX compartido si `COMPOSE_NGINX_SERVICE` existe en el Compose
+14. borra imágenes antiguas de `IMAGE_NAME` en el VPS, conservando `DEPLOY_IMAGE_RETENTION`
 
 ### Votación abierta
 
@@ -221,7 +259,7 @@ bash ./deploy.sh --rollback 4fa1da1
 bash ./deploy.sh --rollback ghcr.io/creup-dev/recuento:4fa1da1
 ```
 
-El rollback no construye nada: usa esa imagen si sigue en el VPS, así que funciona aunque GHCR no responda; si ya no está (por ejemplo, la borró la limpieza de `DEPLOY_IMAGE_RETENTION`), la descarga, y entonces sí necesita GHCR y credenciales válidas. Después recrea solo el servicio app, espera a que esté `healthy`, la persiste en `RECUENTO_IMAGE` y recarga NGINX. Si un despliegue no llega a `healthy`, el propio script indica el comando de rollback.
+El rollback no construye nada: usa esa imagen si sigue en el VPS, así que funciona aunque GHCR no responda; si ya no está (por ejemplo, la borró la limpieza de `DEPLOY_IMAGE_RETENTION`), la descarga, y entonces sí necesita GHCR y credenciales válidas. Después comprueba el directorio de banners como un despliegue (pero si falla, solo avisa y sigue: volver atrás importa más que las subidas), recrea solo el servicio app, espera a que esté `healthy`, la persiste en `RECUENTO_IMAGE` y recarga NGINX. Si un despliegue no llega a `healthy`, el propio script indica el comando de rollback.
 
 **El rollback no revierte migraciones.** Una imagen anterior solo funciona si las migraciones aplicadas después son compatibles hacia atrás (columnas o tablas nuevas, nunca renombrados ni borrados). Si no lo son, restaura la copia previa.
 
@@ -231,15 +269,15 @@ Restaurar una copia (sustituye el contenido de la base de datos de Recuento; par
 
 ```bash
 cd /ruta/del/compose
-docker compose stop app
+docker compose stop recuento-app
 # 1. Vacía la base de datos de Recuento, también lo que crearon migraciones posteriores a la copia
 docker compose exec -T postgres psql -U usuario -d recuento --no-password -v ON_ERROR_STOP=1 -c "BEGIN; DROP SCHEMA IF EXISTS drizzle CASCADE; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public; COMMIT;"
 # 2. Restaura todo o nada
 docker compose exec -T postgres pg_restore --single-transaction --exit-on-error --no-owner --no-password -U usuario -d recuento < backups/recuento/recuento-<fecha>-before-<tag>.dump
-docker compose up -d --no-deps app
+docker compose up -d --no-deps recuento-app
 ```
 
-`usuario` y `recuento` son el usuario y la base de datos de la `DATABASE_URL` de Recuento, y `app` y `postgres` los servicios de tu Compose.
+`usuario` y `recuento` son el usuario y la base de datos de la `DATABASE_URL` de Recuento, y `recuento-app` y `postgres` los servicios de tu Compose.
 
 No uses `pg_restore --clean`: solo borra los objetos que están en la copia, así que las tablas, tipos o secuencias que creó una migración posterior sobreviven, una clave foránea hacia una tabla de la copia hace fallar su borrado, y `drizzle.__drizzle_migrations` vuelve atrás, de modo que el siguiente despliegue falla con `already exists`. Por eso el paso 1 vacía los esquemas `public` y `drizzle` y el paso 2 restaura sin `--clean`. `--single-transaction` hace que la restauración sea todo o nada: si `pg_restore` termina con error, la base de datos queda vacía; no arranques la app, corrige el problema y repite los dos pasos. Si el paso 1 falla por permisos, no se ha borrado nada: ejecútalo como el dueño de la base de datos de Recuento. No hace falta contraseña: la imagen oficial de PostgreSQL confía en las conexiones por el socket local, así que la contraseña no aparece en la línea de comandos. Si tu `pg_hba.conf` la pide también en local, pásala por un `.pgpass` temporal en la entrada estándar, como hace `deploy.sh`. No restaures como el superusuario del PostgreSQL compartido (`POSTGRES_USER`): con `--no-owner`, las tablas quedarían a su nombre y la app podría perder el acceso.
 
@@ -274,7 +312,9 @@ Login falla:
 
 `deploy.sh` falla con Compose:
 
-- `COMPOSE_APP_SERVICE` apunta al `container_name` en vez del servicio
+- `COMPOSE_APP_SERVICE` apunta al `container_name` en vez del servicio, o no está definida y el servicio no se llama `recuento-app`
+- se detiene diciendo que el contenedor `recuento-app` pertenece al servicio `app`: el Compose cambió el nombre del servicio y el contenedor viejo sigue en marcha (ver «Actualizar desde el servicio `app`»)
+- se detiene en «Check the banners directory»: el directorio del host montado en `/app/data/banners` no es del uid `1000` (`sudo chown -R 1000:1000 <directorio>`)
 - `COMPOSE_DIR` no es el directorio donde está el `docker-compose.yml`
 - en un Compose raíz compartido, algún servicio usa un `${IMAGE}` genérico en vez de `${RECUENTO_IMAGE}` y se ejecutó `docker compose up -d` sin acotar al servicio
 
@@ -288,3 +328,8 @@ Los banners desaparecen:
 `/health` devuelve 404 públicamente:
 
 - es correcto; debe consultarse de forma local, no a través de NGINX
+
+`deploy.sh` se niega a desplegar:
+
+- «the working tree differs from HEAD»: haz commit, mueve las notas locales a `.git/info/exclude` o usa `--allow-dirty`
+- «must start with https://»: `NUXT_SITE_URL` (o `NUXT_DEPLOY_SITE_URL`) no es la URL pública HTTPS

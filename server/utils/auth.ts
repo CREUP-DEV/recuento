@@ -3,8 +3,8 @@ import { drizzleAdapter } from 'better-auth/adapters/drizzle'
 import { APIError } from 'better-auth/api'
 import { eq } from 'drizzle-orm'
 import { getOptionalConfigUrl, requireConfigString } from '~~/shared/utils/config'
-import { db } from '../db'
-import { users, sessions, accounts, verifications } from '../db/schema'
+import { db } from '#db'
+import { users, sessions, accounts, verifications } from '#db/schema'
 import { isAdminEmailAuthorized, normalizeAdminEmail } from './adminAccess'
 
 // Becomes the `?error=admin_access_required` code on the login page.

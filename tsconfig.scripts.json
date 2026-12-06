@@ -21,9 +21,7 @@
       "@/*": ["./app/*"],
       "#db": ["./server/db/index.ts"],
       "#db/*": ["./server/db/*"],
-      "#server-utils": ["./server/utils/index.ts"],
       "#server-utils/*": ["./server/utils/*"],
-      "#validation": ["./server/validation/index.ts"],
       "#validation/*": ["./server/validation/*"],
       "#shared/*": ["./shared/*"]
     }

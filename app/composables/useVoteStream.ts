@@ -1,43 +1,26 @@
-import type { MaybeRef, Ref } from 'vue'
-import type { SSEEvent, VoteCountUpdateEvent } from '~~/shared/types/sseEvents'
-import { mergeOptionsByVersion } from '~~/shared/utils/optionVersions'
+import type { MaybeRef } from 'vue'
+import type { ApiResponse, PublicVoteWithEventDto } from '~~/shared/types/api'
+import { createLiveVoteState, type LiveVoteOption } from '@/utils/liveVoteState'
 
-export interface VoteStreamVoteResponse {
-  data: {
-    minimumVotes: number | null
-    maxWinners: number | null
-    confettiEnabled: boolean
-    options: VoteStreamOption[]
-  }
-}
+/** GET /api/events/:eventId/votes/:voteId */
+export type VoteStreamVoteResponse = ApiResponse<PublicVoteWithEventDto>
 
-export type VoteStreamOption = VoteCountUpdateEvent['options'][number]
+export type VoteStreamOption = LiveVoteOption
 
 export function useVoteStream(voteId?: MaybeRef<string | null>, eventId?: MaybeRef<string | null>) {
-  const options = ref<VoteStreamOption[]>([])
-  const minimumVotes = ref<number | null>(null)
-  const maxWinners = ref<number | null>(null)
-  const confettiEnabled = ref(true)
-  const winnerIds = ref<string[]>([])
-  const lastEvent = ref<SSEEvent | null>(null)
-  const isHidden = ref(false)
-
-  async function refetchVoteData() {
-    const voteIdValue = unref(voteId)
-    const eventIdValue = unref(eventId)
-    if (!voteIdValue || !eventIdValue) return
-    try {
+  // Refetches the vote on every (re)connection; see createLiveVoteState.
+  const state = createLiveVoteState({
+    voteId: () => unref(voteId),
+    async fetchVote() {
+      const voteIdValue = unref(voteId)
+      const eventIdValue = unref(eventId)
+      if (!voteIdValue || !eventIdValue) return null
       const res = await $fetch<VoteStreamVoteResponse>(
         `/api/events/${eventIdValue}/votes/${voteIdValue}`
       )
-      options.value = mergeOptionsByVersion(options.value, res.data.options)
-      minimumVotes.value = res.data.minimumVotes ?? null
-      maxWinners.value = res.data.maxWinners ?? null
-      confettiEnabled.value = res.data.confettiEnabled
-    } catch {
-      // Best-effort — SSE will sync on next event
-    }
-  }
+      return res.data
+    },
+  })
 
   const { isConnected, connectionState, reconnect } = useSSEConnection({
     url: () => {
@@ -46,52 +29,37 @@ export function useVoteStream(voteId?: MaybeRef<string | null>, eventId?: MaybeR
         ? `/api/sse/votes?voteId=${encodeURIComponent(voteIdValue)}`
         : '/api/sse/votes'
     },
-    onEvent(type, data) {
-      if (type === 'connected') {
-        winnerIds.value = []
-        refetchVoteData()
-        return
-      }
-
-      if (!data || typeof data !== 'object') return
-
-      if (type === 'vote-count-update') {
-        const d = data as VoteCountUpdateEvent
-        if (!Array.isArray(d.options)) return
-        lastEvent.value = d
-        options.value = mergeOptionsByVersion(options.value, d.options)
-        minimumVotes.value = d.minimumVotes ?? null
-        maxWinners.value = d.maxWinners ?? null
-        confettiEnabled.value = d.confettiEnabled ?? true
-      } else if (type === 'vote-status-change') {
-        const d = data as SSEEvent & { open?: boolean; visible?: boolean }
-        if (d.open === true) winnerIds.value = []
-        if (d.visible === false) isHidden.value = true
-        lastEvent.value = data as SSEEvent
-      } else if (type === 'vote-closed') {
-        const d = data as SSEEvent & { winnerIds?: unknown }
-        lastEvent.value = data as SSEEvent
-        winnerIds.value = Array.isArray(d.winnerIds) ? (d.winnerIds as string[]) : []
-        // The final tally next to the winners must not depend on the last
-        // debounced count update having arrived.
-        refetchVoteData()
-      } else if (type === 'content-changed') {
-        lastEvent.value = data as SSEEvent
-        refetchVoteData()
-      }
-    },
+    onEvent: state.handleEvent,
   })
 
+  // The stream filters by id: once a failed first load is retried and the
+  // real id replaces the route slug, subscribe again with it. Before mount
+  // the first connect reads the URL anyway, so a slug that resolves while
+  // the page loads costs no extra request.
+  let mounted = false
+  onMounted(() => {
+    mounted = true
+  })
+  watch(
+    () => unref(voteId),
+    (next, previous) => {
+      if (mounted && next && previous && next !== previous) reconnect()
+    }
+  )
+
   return {
-    options: options as Ref<VoteStreamOption[]>,
-    minimumVotes,
-    maxWinners,
-    confettiEnabled,
-    winnerIds,
+    options: state.options,
+    open: state.open,
+    settings: state.settings,
+    details: state.details,
+    winnerIds: state.winnerIds,
+    isHidden: state.isHidden,
+    lastEvent: state.lastEvent,
+    beginSeed: state.beginSeed,
+    seed: state.seed,
+    refetch: state.refetch,
     isConnected,
     connectionState,
-    isHidden,
-    lastEvent,
     reconnect,
   }
 }

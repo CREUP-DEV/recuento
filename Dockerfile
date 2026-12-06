@@ -32,27 +32,34 @@ COPY . .
 
 RUN pnpm run build
 
-RUN pnpm prune --prod --ignore-scripts
+# Bundles ops/migrate.mjs and ops/start.mjs with their dependencies into
+# dist/ops, so the runner needs no node_modules (the Nitro output in .output is
+# self-contained).
+RUN pnpm run build:ops
 
 # Keep the mutable public upload directory inside the served Nitro output tree.
 RUN mkdir -p /app/.output/public/banners
 
 FROM gcr.io/distroless/nodejs24-debian12:nonroot AS runner
 
+# Links the GHCR package to its repository.
+LABEL org.opencontainers.image.source="https://github.com/creup-dev/recuento"
+
 WORKDIR /app/.output
 
+# MALLOC_ARENA_MAX=2: glibc otherwise opens a malloc arena per thread (libuv
+# workers, sharp), which inflates resident memory well past the V8 heap.
 ENV NODE_ENV=production \
   NITRO_PORT=3000 \
   PORT=3000 \
   HOST=0.0.0.0 \
+  MALLOC_ARENA_MAX=2 \
   PATH="/nodejs/bin:${PATH}"
 
 USER 1000:1000
 
 COPY --from=builder --chown=1000:1000 /app/.output /app/.output
-COPY --from=builder --chown=1000:1000 /app/node_modules /app/node_modules
-COPY --from=builder --chown=1000:1000 /app/ops/migrate.mjs /app/ops/migrate.mjs
-COPY --from=builder --chown=1000:1000 /app/ops/start.mjs /app/ops/start.mjs
+COPY --from=builder --chown=1000:1000 /app/dist/ops /app/ops
 COPY --from=builder --chown=1000:1000 /app/drizzle /app/drizzle
 
 EXPOSE 3000

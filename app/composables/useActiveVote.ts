@@ -1,26 +1,8 @@
-import type { SSEEvent } from '~~/shared/types/sseEvents'
+import type { ApiResponse, PublicVoteWithEventDto } from '~~/shared/types/api'
+import { createActiveVoteStreamHandlers } from '@/utils/activeVoteEvents'
 
-export interface ActiveVoteData {
-  id: string
-  slug: string
-  name: string
-  eventId: string
-  minimumVotes: number | null
-  maxWinners: number | null
-  confettiEnabled: boolean
-  event?: {
-    id: string
-    slug: string
-    name: string
-  }
-  options: Array<{
-    id: string
-    label: string
-    color: string | null
-    count: number
-    canWin: boolean
-  }>
-}
+/** GET /api/votes/active, when a vote is open. */
+export type ActiveVoteData = PublicVoteWithEventDto
 
 // Module-level singleton for the SSE connection.
 // Only accessed inside onMounted (client-only), so safe in SSR environments.
@@ -43,10 +25,10 @@ export function useActiveVote() {
 
   async function refresh() {
     try {
-      const { data } = await $fetch<{ data: ActiveVoteData | null }>('/api/votes/active')
+      const { data } = await $fetch<ApiResponse<ActiveVoteData | null>>('/api/votes/active')
       activeVote.value = data
     } catch {
-      activeVote.value = null
+      // Keep the last known active vote: the next event or reconnection retries.
     } finally {
       isLoading.value = false
     }
@@ -55,37 +37,22 @@ export function useActiveVote() {
   onMounted(() => {
     _subscribers++
     if (_subscribers === 1) {
+      // Loaded here without waiting for the stream; every connection, the
+      // first one included, reloads it again (see activeVoteEvents.ts).
       refresh()
 
       _sseClient = makeSSEClient({
         url: '/api/sse/votes',
-        onEvent(type, data) {
-          if (!data || typeof data !== 'object') return
-          const d = data as SSEEvent & Record<string, unknown>
-
-          if (type === 'connected') {
-            winnerIds.value = []
-            refresh()
-          } else if (type === 'vote-count-update') {
-            if (!activeVote.value || d.voteId !== activeVote.value.id) return
-            if (!Array.isArray(d.options)) return
-            activeVote.value = {
-              ...activeVote.value,
-              minimumVotes: (d.minimumVotes as number | null) ?? null,
-              maxWinners: (d.maxWinners as number | null) ?? null,
-              confettiEnabled: (d.confettiEnabled as boolean) ?? true,
-              options: d.options as ActiveVoteData['options'],
-            }
-          } else if (type === 'vote-status-change') {
-            if ((d.open as boolean) === true) winnerIds.value = []
-            refresh()
-          } else if (type === 'content-changed') {
-            refresh()
-          } else if (type === 'vote-closed') {
-            if (!activeVote.value || d.voteId !== activeVote.value.id) return
-            winnerIds.value = Array.isArray(d.winnerIds) ? (d.winnerIds as string[]) : []
-          }
-        },
+        ...createActiveVoteStreamHandlers({
+          getActiveVote: () => activeVote.value,
+          setActiveVote: (vote) => {
+            activeVote.value = vote
+          },
+          setWinnerIds: (ids) => {
+            winnerIds.value = ids
+          },
+          refresh,
+        }),
       })
 
       _sseClient.connect()

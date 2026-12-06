@@ -1,6 +1,8 @@
 import { and, eq, isNull } from 'drizzle-orm'
+import { defineEventHandler, getRouterParam, sendNoContent } from 'h3'
 import { db } from '#db'
 import { events, votes } from '#db/schema'
+import { apiError } from '#server-utils/apiErrors'
 import { emitContentChanged, emitVoteStatusChange } from '#server-utils/sseManager'
 import { writeAuditLog } from '#server-utils/auditLog'
 
@@ -53,5 +55,5 @@ export default defineEventHandler(async (event) => {
     before: deleted,
   })
 
-  return { success: true }
+  return sendNoContent(event, 204)
 })

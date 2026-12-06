@@ -1,8 +1,10 @@
+import { defineEventHandler } from 'h3'
 import { db } from '#db'
 import { adminAccess } from '#db/schema'
 import { normalizeAdminEmail } from '#server-utils/adminAccess'
 import { writeAuditLog } from '#server-utils/auditLog'
 import { createAdminAccessSchema } from '#validation/adminAccess'
+import { apiError, readValidatedJsonBody } from '#server-utils/apiErrors'
 
 export default defineEventHandler(async (event) => {
   const data = await readValidatedJsonBody(event, createAdminAccessSchema)

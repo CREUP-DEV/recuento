@@ -9,7 +9,9 @@ const scriptDir = dirname(fileURLToPath(import.meta.url))
 const scriptFile = fileURLToPath(import.meta.url)
 const migrationsFolder = resolve(scriptDir, '..', 'drizzle')
 const MIGRATIONS_ADVISORY_LOCK_ID = 8_821_200
-const MIGRATION_TIME_ZONE = process.env.TZ?.trim() || 'Europe/Madrid'
+// Same session zone as the app (APP_TIME_ZONE in shared/constants/time.ts,
+// used by server/db/index.ts); the process TZ only affects log timestamps.
+const MIGRATION_TIME_ZONE = 'Europe/Madrid'
 
 export async function runMigrations() {
   const databaseUrl = process.env.DATABASE_URL

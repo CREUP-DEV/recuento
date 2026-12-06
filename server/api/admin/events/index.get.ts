@@ -1,6 +1,7 @@
-import { asc, isNull } from 'drizzle-orm'
+import { and, asc, count, inArray, isNull } from 'drizzle-orm'
+import { defineEventHandler } from 'h3'
 import { db } from '#db'
-import { events } from '#db/schema'
+import { events, votes } from '#db/schema'
 
 export default defineEventHandler(async () => {
   const allEvents = await db
@@ -11,32 +12,23 @@ export default defineEventHandler(async () => {
 
   const eventIds = allEvents.map((e) => e.id)
 
-  const allVotes =
+  // The list only shows how many votes each event has.
+  const voteCounts =
     eventIds.length > 0
-      ? await db.query.votes.findMany({
-          where: (v, { and, inArray, isNull }) =>
-            and(inArray(v.eventId, eventIds), isNull(v.deletedAt)),
-          with: {
-            options: {
-              where: (o, { isNull }) => isNull(o.deletedAt),
-              orderBy: (o, { asc }) => [asc(o.order)],
-            },
-          },
-          orderBy: (v, { asc }) => [asc(v.order)],
-        })
+      ? await db
+          .select({ eventId: votes.eventId, votesCount: count() })
+          .from(votes)
+          .where(and(inArray(votes.eventId, eventIds), isNull(votes.deletedAt)))
+          .groupBy(votes.eventId)
       : []
 
-  const votesByEvent = new Map<string, typeof allVotes>()
-  for (const vote of allVotes) {
-    const list = votesByEvent.get(vote.eventId) ?? []
-    list.push(vote)
-    votesByEvent.set(vote.eventId, list)
-  }
+  const votesCountByEvent = new Map(voteCounts.map((row) => [row.eventId, row.votesCount]))
 
   return {
     data: allEvents.map((e) => ({
       ...e,
-      votes: votesByEvent.get(e.id) ?? [],
+      votesCount: votesCountByEvent.get(e.id) ?? 0,
     })),
+    meta: { total: allEvents.length },
   }
 })

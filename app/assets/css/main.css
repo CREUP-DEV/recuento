@@ -4,6 +4,9 @@
 @theme {
   --font-sans: 'Raleway', sans-serif;
   --font-serif: 'Red Rose', serif;
+  /* Headings (font-heading). @nuxt/fonts reads --font-* variables, so this
+     also makes it load Red Rose. */
+  --font-heading: 'Red Rose', serif;
   --font-mono: 'Fira Code', monospace;
 
   /* CREUP Red — aligned with reference brand palette */
@@ -70,6 +73,10 @@
 :root {
   --ui-primary: var(--color-creup-red-900);
   --ui-secondary: var(--color-creup-blue-950);
+  /* The 500 defaults are below 4.5:1 for text and white-on-solid badges. */
+  --ui-success: var(--ui-color-success-700);
+  --ui-warning: var(--ui-color-warning-700);
+  --ui-error: var(--ui-color-error-700);
 }
 
 /* ─── UI token overrides (dark mode) ─────────────────────────────────────── */
@@ -77,6 +84,9 @@
 .dark {
   --ui-primary: var(--color-creup-red-400);
   --ui-secondary: var(--color-creup-blue-400);
+  --ui-success: var(--ui-color-success-400);
+  --ui-warning: var(--ui-color-warning-400);
+  --ui-error: var(--ui-color-error-400);
 }
 
 /* ─── Base ────────────────────────────────────────────────────────────────── */
@@ -84,6 +94,8 @@
 html {
   scroll-behavior: smooth;
   scrollbar-gutter: stable;
+  /* Raleway defaults to old-style figures; dates and totals read better lining. */
+  font-feature-settings: 'lnum';
 }
 
 /* ─── Reduced motion ──────────────────────────────────────────────────────── */

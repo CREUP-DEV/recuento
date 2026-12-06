@@ -1,7 +1,9 @@
+import { defineEventHandler, getRouterParam } from 'h3'
 import { eq, and, isNull, or } from 'drizzle-orm'
-import { db } from '../../db'
-import { events, votes, voteOptions } from '../../db/schema'
-import { toPublicEvent, toPublicVote } from '../../utils/publicDtos'
+import { db } from '#db'
+import { events, votes, voteOptions } from '#db/schema'
+import { toPublicEvent, toPublicVote } from '#server-utils/publicDtos'
+import { apiError } from '#server-utils/apiErrors'
 
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')

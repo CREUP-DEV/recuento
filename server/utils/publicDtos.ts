@@ -1,4 +1,4 @@
-import type { events, voteOptions, votes } from '../db/schema'
+import type { events, voteOptions, votes } from '#db/schema'
 
 type EventRow = typeof events.$inferSelect
 type VoteRow = typeof votes.$inferSelect

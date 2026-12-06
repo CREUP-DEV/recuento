@@ -1,3 +1,5 @@
+import type { AdminSessionResponse } from '~~/shared/types/api'
+
 const ADMIN_LOGIN_PATH = '/admin/login'
 const SESSION_RECHECK_INTERVAL_MS = 2 * 60 * 1000
 
@@ -18,10 +20,7 @@ export default defineNuxtRouteMiddleware(async (to) => {
   }
 
   try {
-    const session = await $fetch<{
-      authenticated: boolean
-      envAdmin: boolean
-    }>('/api/admin/session', {
+    const session = await $fetch<AdminSessionResponse>('/api/admin/session', {
       headers: import.meta.server ? useRequestHeaders(['cookie']) : undefined,
     })
 

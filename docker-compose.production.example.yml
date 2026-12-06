@@ -1,5 +1,11 @@
+# Production example. On the VPS, Recuento runs inside the shared root Compose
+# (DEPLOYMENT.md): that Compose provides PostgreSQL and the NGINX container, so
+# there only the `recuento-app` service is used, with `depends_on` pointing at
+# the shared PostgreSQL service. The `postgres` service below is for a
+# standalone install only.
 services:
-  app:
+  # deploy.sh targets this service name (COMPOSE_APP_SERVICE=recuento-app).
+  recuento-app:
     # Per-project image var, never a bare ${IMAGE} (avoids collisions in a shared .env).
     image: ${RECUENTO_IMAGE:-ghcr.io/creup-dev/recuento:latest}
     container_name: recuento-app
@@ -14,16 +20,30 @@ services:
       NITRO_PORT: 3000
       NUXT_SITE_URL: ${NUXT_SITE_URL}
       APP_BANNERS_DIR: /app/data/banners
+      # About 75% of the memory limit below: V8 then collects before the
+      # kernel kills the container, and the rest covers buffers and sharp.
+      NODE_OPTIONS: --max-old-space-size=384
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: "1.0"
     # Loopback only: Docker-published ports bypass the host firewall, and a
-    # direct client could skip NGINX and TLS and forge X-Forwarded-For.
+    # direct client could skip NGINX and TLS and forge X-Forwarded-For. The
+    # shared NGINX container reaches the app over the Compose network
+    # (recuento-app:3000); this port is only for checks from the host.
     ports:
       - "127.0.0.1:${APP_PORT:-3000}:3000"
     volumes:
+      # The host directory must belong to uid 1000 (deploy.sh checks it).
       - ${APP_BANNERS_DIR:-./data/banners}:/app/data/banners
     depends_on:
+      # In the shared root Compose: its PostgreSQL service instead.
       postgres:
         condition: service_healthy
 
+  # Standalone only: in the shared root Compose, remove this service and the
+  # volume below (that Compose already runs the PostgreSQL every project uses).
   postgres:
     image: postgres:18-alpine
     container_name: recuento-postgres

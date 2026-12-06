@@ -1,0 +1,50 @@
+<!doctype html>
+<!-- Served by NGINX while the app is down (error_page 502 503 504). Static and
+     outside the app, so outside Nuxt i18n: Spanish first, then English. -->
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <meta http-equiv="refresh" content="15" />
+    <title>Recuento CREUP</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        font-family: system-ui, sans-serif;
+        background: #fdf3f3;
+        color: #420d0f;
+        text-align: center;
+      }
+      main {
+        padding: 2rem;
+        max-width: 32rem;
+      }
+      h1 {
+        font-size: 1.5rem;
+      }
+      p {
+        line-height: 1.5;
+      }
+      @media (prefers-color-scheme: dark) {
+        body {
+          background: #1a1a1a;
+          color: #fde3e4;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Recuento CREUP vuelve en unos segundos</h1>
+      <p>Estamos actualizando o reiniciando el servicio. Esta página se recarga sola.</p>
+      <p lang="en">
+        Recuento CREUP will be back in a few seconds. The service is updating or restarting; this
+        page reloads by itself.
+      </p>
+    </main>
+  </body>
+</html>

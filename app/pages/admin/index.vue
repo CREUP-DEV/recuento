@@ -1,18 +1,21 @@
 <script setup lang="ts">
+import type { AdminStatsDto, ApiResponse } from '~~/shared/types/api'
+
 definePageMeta({
   layout: 'admin',
 })
 
-interface AdminStats {
-  totalEvents: number
-  activeEvents: number
-  openVotes: number
-}
-
 const { t } = useI18n()
 const localePath = useLocalePath()
 
-const { data: statsData } = await useFetch<{ data: AdminStats }>('/api/admin/stats')
+const {
+  data: statsData,
+  error,
+  status,
+  refresh,
+} = await useFetch<ApiResponse<AdminStatsDto>>('/api/admin/stats')
+// Without data the cards would show zeros, which reads as "no events".
+const loadFailed = computed(() => Boolean(error.value) && !statsData.value)
 const totalEvents = computed(() => statsData.value?.data.totalEvents ?? 0)
 const activeEvents = computed(() => statsData.value?.data.activeEvents ?? 0)
 const openVotes = computed(() => statsData.value?.data.openVotes ?? 0)
@@ -23,7 +26,8 @@ const openVotes = computed(() => statsData.value?.data.openVotes ?? 0)
     <h1 class="text-2xl font-bold">{{ t('admin.dashboard') }}</h1>
 
     <!-- Stats cards -->
-    <div class="grid gap-4 sm:grid-cols-3">
+    <ErrorState v-if="loadFailed" :retrying="status === 'pending'" @retry="refresh()" />
+    <div v-else class="grid gap-4 sm:grid-cols-3">
       <div class="border-default bg-default rounded-xl border p-6 shadow-sm">
         <div class="flex items-center gap-3">
           <div

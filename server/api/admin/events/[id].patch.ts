@@ -1,11 +1,13 @@
 import { and, eq, sql } from 'drizzle-orm'
+import { defineEventHandler, getRouterParam } from 'h3'
 import { db } from '#db'
 import { events, votes } from '#db/schema'
-import { deleteBannerFile } from '#server-utils/adminImageUpload'
+import { apiError, readValidatedJsonBody } from '#server-utils/apiErrors'
+import { deleteBannerFileIfUnused } from '#server-utils/bannerCleanup'
 import { pickDefined } from '#server-utils/pickDefined'
 import { emitContentChanged, emitVoteStatusChange } from '#server-utils/sseManager'
 import { updateEventSchema, validateEventDateRange } from '#validation/events'
-import { generateEventSlug } from '#server-utils/slug'
+import { generateEventSlug, isEventSlugConflict } from '#server-utils/slug'
 import { writeAuditLog } from '#server-utils/auditLog'
 
 export default defineEventHandler(async (event) => {
@@ -50,18 +52,29 @@ export default defineEventHandler(async (event) => {
     'visible',
     'banner',
   ])
-  if (data.name && data.slug === undefined && data.name !== existing.name) {
-    updateData.slug = await generateEventSlug(data.name, db, id)
-  }
+  const renamedWithoutSlug =
+    data.name && data.slug === undefined && data.name !== existing.name ? data.name : null
 
   if (Object.keys(updateData).length === 0) {
     throw apiError(400, 'missingUpdateFields')
   }
 
-  const [updated] = await db.update(events).set(updateData).where(eq(events.id, id)).returning()
+  // A transaction keeps the slug's advisory lock until the update commits.
+  const [updated] = await db
+    .transaction(async (tx) => {
+      if (renamedWithoutSlug) {
+        updateData.slug = await generateEventSlug(renamedWithoutSlug, tx, id)
+      }
+      return tx.update(events).set(updateData).where(eq(events.id, id)).returning()
+    })
+    .catch((error: unknown) => {
+      if (isEventSlugConflict(error)) throw apiError(409, 'eventSlugTaken')
+      throw error
+    })
 
+  // The PATCH only removes a banner (uploads go through banner.post.ts).
   if (data.banner === null && existing.banner) {
-    await deleteBannerFile(existing.banner)
+    await deleteBannerFileIfUnused(existing.banner)
   }
 
   if (data.visible !== undefined) {

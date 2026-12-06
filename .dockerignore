@@ -15,3 +15,15 @@ npm-debug.log
 .turbo
 .codex
 .data
+
+# Local uploads and data: never baked into the image (the Dockerfile creates
+# the banners directory itself).
+public/banners/*
+data
+backups
+.recuento-previous-image
+
+# Not needed to build
+coverage
+tests
+REVISION-MEJORAS.md

@@ -1,9 +1,6 @@
-import { and, eq, isNull } from 'drizzle-orm'
-import { db } from '#db'
-import { voteOptions } from '#db/schema'
-import { DEFAULT_OPTION_COLORS, VOTE_SHORTCUTS } from '~~/shared/constants/voteOptions'
-import { requireVoteInAdminScope } from '#server-utils/adminVoteScope'
-import { emitContentChanged } from '#server-utils/sseManager'
+import { defineEventHandler, getRouterParam } from 'h3'
+import { apiError, readValidatedJsonBody } from '#server-utils/apiErrors'
+import { createVoteOption } from '#server-utils/voteOptionMutations'
 import { createOptionSchema } from '#validation/options'
 
 export default defineEventHandler(async (event) => {
@@ -12,50 +9,6 @@ export default defineEventHandler(async (event) => {
   if (!eventId || !voteId) throw apiError(400, 'requiredIds')
 
   const data = await readValidatedJsonBody(event, createOptionSchema)
-  const vote = await requireVoteInAdminScope(eventId, voteId)
 
-  if (vote.open) {
-    throw apiError(409, 'optionChangeWhileOpen')
-  }
-
-  const created = await db.transaction(async (tx) => {
-    const existingOptions = await tx
-      .select({
-        id: voteOptions.id,
-        order: voteOptions.order,
-        shortcut: voteOptions.shortcut,
-      })
-      .from(voteOptions)
-      .where(and(eq(voteOptions.voteId, voteId), isNull(voteOptions.deletedAt)))
-
-    if (data.shortcut && existingOptions.some((option) => option.shortcut === data.shortcut)) {
-      throw apiError(409, 'duplicateAccessShortcut')
-    }
-
-    const nextOrder =
-      existingOptions.reduce((maxOrder, option) => Math.max(maxOrder, option.order), -1) + 1
-    const defaultColor = DEFAULT_OPTION_COLORS[nextOrder % DEFAULT_OPTION_COLORS.length]
-    const fallbackShortcut =
-      VOTE_SHORTCUTS.find(
-        (shortcut) => !existingOptions.some((option) => option.shortcut === shortcut)
-      ) ?? null
-
-    const [inserted] = await tx
-      .insert(voteOptions)
-      .values({
-        voteId,
-        label: data.label,
-        color: data.color ?? defaultColor,
-        shortcut: data.shortcut ?? fallbackShortcut,
-        order: nextOrder,
-        canWin: data.canWin ?? true,
-      })
-      .returning()
-
-    return inserted
-  })
-
-  emitContentChanged({ type: 'content-changed', scope: 'options', eventId, voteId })
-
-  return { data: created }
+  return { data: await createVoteOption(event, { eventId, voteId }, data) }
 })

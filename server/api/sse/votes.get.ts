@@ -1,10 +1,11 @@
-import type { SerializedSSEEvent } from '../../utils/sseManager'
+import { createError, defineEventHandler, getQuery, setResponseHeaders } from 'h3'
+import type { SerializedSSEEvent } from '#server-utils/sseManager'
 import {
   onSSEEvent,
   onSSEShutdown,
   trackSSEConnection,
   releaseSSEConnection,
-} from '../../utils/sseManager'
+} from '#server-utils/sseManager'
 
 // The client treats 50 s without any event as a dead connection.
 const SSE_PING_INTERVAL_MS = 20_000

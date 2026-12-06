@@ -1,6 +1,7 @@
 import tailwindcss from '@tailwindcss/vite'
 import { resolve } from 'node:path'
 import { getOptionalConfigString, getOptionalConfigUrl } from './shared/utils/config'
+import { DEFAULT_LOCALE_CODE, LOCALE_DEFINITIONS, localizedPaths } from './shared/constants/locales'
 
 const isDev = process.env.NODE_ENV !== 'production'
 
@@ -10,6 +11,7 @@ const umamiHost = getOptionalConfigUrl(process.env.NUXT_UMAMI_HOST, 'NUXT_UMAMI_
 const umamiOrigin = umamiHost ? new URL(umamiHost).origin : null
 const cspReportUri = getOptionalConfigString(process.env.NUXT_CSP_REPORT_URI)
 const adminAuthHandler = './server/handlers/admin-auth.ts'
+const noIndexHeaders = { 'X-Robots-Tag': 'noindex, nofollow, noarchive' }
 
 const buildCsp = () => ({
   'default-src': ["'self'"],
@@ -44,7 +46,7 @@ export default defineNuxtConfig({
     head: {
       title: 'Recuento CREUP',
       htmlAttrs: {
-        lang: 'es',
+        lang: 'es-ES',
       },
     },
   },
@@ -88,6 +90,9 @@ export default defineNuxtConfig({
       },
     },
   },
+  // The server aliases are declared here as well as in nitro.alias: the app
+  // tsconfig typechecks the API handlers too (typed $fetch routes import them),
+  // so it has to resolve '#db', '#server-utils/*' and '#validation/*'.
   alias: {
     '#db': resolve('./server/db'),
     '#server-utils': resolve('./server/utils'),
@@ -100,7 +105,6 @@ export default defineNuxtConfig({
     '@nuxt/eslint',
     '@nuxtjs/i18n',
     '@nuxt/icon',
-    '@nuxt/image',
     '@vueuse/nuxt',
     '@nuxt/a11y',
     'nuxt-umami',
@@ -119,6 +123,12 @@ export default defineNuxtConfig({
       tokensPerInterval: 12000,
       interval: 300000,
     },
+    // The XSS validator JSON-stringifies every GET query and POST body (banner
+    // uploads included) and answers a bare 400 with no messageKey whenever the
+    // xss filter would change it, so labels such as 'A -> B' or '>50 %' could
+    // not be saved (tests/server/xssValidator.test.ts). Input is validated with
+    // Zod at the boundary and Vue escapes everything it renders.
+    xssValidator: false,
     headers: {
       contentSecurityPolicy: buildCsp(),
       crossOriginEmbedderPolicy: false,
@@ -130,21 +140,43 @@ export default defineNuxtConfig({
       xContentTypeOptions: 'nosniff',
       xFrameOptions: 'DENY',
       referrerPolicy: 'strict-origin-when-cross-origin',
+      // Merged over nuxt-security's defaults, which deny fullscreen
+      // (fullscreen=()) and would block the projector's fullscreen button.
       permissionsPolicy: {
         camera: [],
         microphone: [],
         geolocation: [],
+        fullscreen: ['self'],
       },
     },
   },
 
+  // Tabler only: Nuxt UI's own icons are remapped to it in app/app.config.ts,
+  // and the two locale flags live in a local collection (i-recuento-*).
   icon: {
     provider: 'server',
     fallbackToApi: false,
-    collections: ['tabler', 'circle-flags', 'lucide'],
+    collections: ['tabler'],
+    customCollections: [{ prefix: 'recuento', dir: './app/assets/icons' }],
     serverBundle: {
-      collections: ['tabler', 'circle-flags', 'lucide'],
+      collections: ['tabler'],
     },
+    clientBundle: {
+      // The default scan skips .ts files, where the switchers' flags and the
+      // Nuxt UI icon map live.
+      scan: { globInclude: ['app/**/*.{vue,ts}', 'shared/**/*.ts'] },
+      includeCustomCollections: true,
+    },
+  },
+
+  // Listed explicitly so they load wherever they are used, CSS variables
+  // included (--font-heading uses Red Rose).
+  fonts: {
+    families: [
+      { name: 'Raleway', weights: [400, 500, 600, 700], global: true },
+      { name: 'Red Rose', weights: [400, 500, 600, 700], global: true },
+      { name: 'Fira Code', weights: [400, 500, 600, 700], global: true },
+    ],
   },
 
   runtimeConfig: {
@@ -161,6 +193,14 @@ export default defineNuxtConfig({
       crawlLinks: false,
       failOnError: true,
     },
+    // Server code imports everything it uses (h3 helpers from 'h3',
+    // defineNitroPlugin from 'nitropack/runtime', server modules through the
+    // aliases below), so Vitest can import handlers without a Nitro runtime.
+    // Only the auto-injection is off: the '#imports' virtual module that
+    // module runtimes import explicitly stays available.
+    imports: {
+      autoImport: false,
+    },
     alias: {
       '#db': resolve('./server/db'),
       '#server-utils': resolve('./server/utils'),
@@ -169,12 +209,12 @@ export default defineNuxtConfig({
     typescript: {
       tsConfig: {
         compilerOptions: {
+          // '#server-utils' and '#validation' have no index file: import a
+          // module by its path ('#server-utils/apiErrors').
           paths: {
             '#db': ['../server/db/index.ts'],
             '#db/*': ['../server/db/*'],
-            '#server-utils': ['../server/utils/index.ts'],
             '#server-utils/*': ['../server/utils/*'],
-            '#validation': ['../server/validation/index.ts'],
             '#validation/*': ['../server/validation/*'],
           },
         },
@@ -186,20 +226,15 @@ export default defineNuxtConfig({
 
   routeRules: {
     '/**': {
-      headers: {
-        'X-Robots-Tag': 'noindex, nofollow, noarchive',
-      },
+      headers: { ...noIndexHeaders },
     },
-    '/local': {
-      headers: {
-        'X-Robots-Tag': 'noindex, nofollow, noarchive',
-      },
-      ssr: false,
-    },
+    // The local counter keeps its state in localStorage, so a server render
+    // never matches the client one. Every locale prefix serves it too.
+    ...Object.fromEntries(
+      localizedPaths('/local').map((path) => [path, { headers: { ...noIndexHeaders }, ssr: false }])
+    ),
     '/api/**': {
-      headers: {
-        'X-Robots-Tag': 'noindex, nofollow, noarchive',
-      },
+      headers: { ...noIndexHeaders },
     },
     '/_nuxt/**': {
       headers: {
@@ -246,29 +281,19 @@ export default defineNuxtConfig({
 
   i18n: {
     vueI18n: './i18n.config.ts',
-    locales: [
-      {
-        code: 'es',
-        language: 'es-ES',
-        file: 'es.json',
-        name: 'Español',
-        flag: 'i-circle-flags-es',
-      },
-      {
-        code: 'en',
-        language: 'en-GB',
-        file: 'en.json',
-        name: 'English',
-        flag: 'i-circle-flags-gb',
-      },
-    ],
-    defaultLocale: 'es',
+    locales: LOCALE_DEFINITIONS.map(({ code, language, file, name }) => ({
+      code,
+      language,
+      file,
+      name,
+    })),
+    defaultLocale: DEFAULT_LOCALE_CODE,
     baseUrl: siteUrl,
     strategy: 'prefix_except_default',
     detectBrowserLanguage: {
       useCookie: true,
       cookieKey: 'user-locale',
-      fallbackLocale: 'es',
+      fallbackLocale: DEFAULT_LOCALE_CODE,
       redirectOn: 'root',
     },
   },
@@ -278,20 +303,6 @@ export default defineNuxtConfig({
     payloadExtraction: false,
     renderJsonPayloads: true,
     componentIslands: true,
-  },
-
-  // Image optimization
-  image: {
-    quality: 80,
-    format: ['webp', 'avif', 'png', 'jpg'],
-    screens: {
-      xs: 320,
-      sm: 640,
-      md: 768,
-      lg: 1024,
-      xl: 1280,
-      '2xl': 1536,
-    },
   },
 
   // Accessibility testing (dev only)

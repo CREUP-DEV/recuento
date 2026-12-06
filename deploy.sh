@@ -5,8 +5,14 @@ usage() {
   cat <<'USAGE'
 Usage:
   bash ./deploy.sh                    Build, push and deploy the current commit.
+  bash ./deploy.sh --allow-dirty      Deploy a working tree with uncommitted changes.
   bash ./deploy.sh --rollback         Go back to the image that ran before the last deploy.
   bash ./deploy.sh --rollback <tag>   Go back to a given tag (or full image reference).
+
+A deploy refuses a working tree that differs from HEAD (untracked files
+included: the image is built from the tree). With --allow-dirty the image is
+tagged <sha>-dirty-<UTC time> and :latest is not moved. The site URL built into
+the image (NUXT_DEPLOY_SITE_URL, else NUXT_SITE_URL) must be https://.
 
 Before building, a deploy runs `pnpm verify` (lint, formatting, typecheck,
 tests) on the working tree the image is built from; DEPLOY_SKIP_VERIFY=1 skips
@@ -80,6 +86,49 @@ run_verify() {
     printf 'ERROR: verify failed. Fix it, or set DEPLOY_SKIP_VERIFY=1 to deploy anyway.\n' >&2
     exit 1
   fi
+}
+
+# The site URL is built into the image: Better Auth's callbacks and cookies,
+# the admin same-origin check and the canonical links all derive from it, so
+# an http:// (or localhost) URL would ship a broken image. Checked on its own,
+# whatever the open vote check decides.
+require_https_site_url() {
+  local site="$1"
+
+  while [ "${site%/}" != "$site" ]; do site="${site%/}"; done
+  case "$site" in
+    https://?*) ;;
+    *)
+      printf "ERROR: the site URL built into the image must start with https:// (NUXT_DEPLOY_SITE_URL, else NUXT_SITE_URL); got '%s'\n" "$1" >&2
+      exit 1
+      ;;
+  esac
+}
+
+# The image is built from the working tree (`COPY . .`), untracked files
+# included, but tagged with HEAD's sha: a tree that differs from HEAD would be
+# published as that commit and move :latest. Ignored files do not count (the
+# .dockerignore keeps the risky ones out). Sets DIRTY_TREE.
+check_clean_tree() {
+  local status
+
+  DIRTY_TREE=false
+  # --untracked-files=normal: with status.showUntrackedFiles=no in the user's
+  # or the repo's config, a plain --porcelain would hide untracked files.
+  if ! status="$(git status --porcelain --untracked-files=normal)"; then
+    printf 'ERROR: git status failed\n' >&2
+    exit 1
+  fi
+  [ -n "$status" ] || return 0
+
+  if [ "$ALLOW_DIRTY" != "true" ]; then
+    printf 'ERROR: the working tree differs from HEAD:\n%s\n' "$status" >&2
+    printf 'Commit the changes (local notes can go in .git/info/exclude), or pass --allow-dirty.\n' >&2
+    exit 1
+  fi
+  DIRTY_TREE=true
+  log "Deploy a dirty working tree (--allow-dirty): no :latest tag"
+  printf '%s\n' "$status"
 }
 
 # Recreating the container drops every live stream (the room's screens and the
@@ -161,9 +210,15 @@ check_open_vote() {
   confirm_deploy_or_abort "A vote is open right now: $vote_label"
 }
 
+# $1: the site URL to build in; $2: "true" to also tag and push :latest (never
+# for a dirty tree).
 build_and_push_image() {
-  local latest_image="${IMAGE_NAME}:latest"
-  local build_site_url="$1"
+  local build_site_url="$1" push_latest="$2"
+  local tags=(-t "$IMAGE")
+
+  if [ "$push_latest" = "true" ]; then
+    tags+=(-t "${IMAGE_NAME}:latest")
+  fi
 
   if docker buildx version >/dev/null 2>&1; then
     docker buildx build \
@@ -172,8 +227,7 @@ build_and_push_image() {
       --build-arg "NUXT_UMAMI_HOST=${NUXT_UMAMI_HOST:-}" \
       --build-arg "NUXT_UMAMI_ID=${NUXT_UMAMI_ID:-}" \
       --build-arg "NUXT_UMAMI_TAG=${NUXT_UMAMI_TAG:-}" \
-      -t "$IMAGE" \
-      -t "$latest_image" \
+      "${tags[@]}" \
       --push \
       .
     return
@@ -185,11 +239,12 @@ build_and_push_image() {
     --build-arg "NUXT_UMAMI_HOST=${NUXT_UMAMI_HOST:-}" \
     --build-arg "NUXT_UMAMI_ID=${NUXT_UMAMI_ID:-}" \
     --build-arg "NUXT_UMAMI_TAG=${NUXT_UMAMI_TAG:-}" \
-    -t "$IMAGE" \
-    -t "$latest_image" \
+    "${tags[@]}" \
     .
   docker push "$IMAGE"
-  docker push "$latest_image"
+  if [ "$push_latest" = "true" ]; then
+    docker push "${IMAGE_NAME}:latest"
+  fi
 }
 
 # The remote script arrives on bash's stdin: a preamble of `export VAR=...`
@@ -375,6 +430,127 @@ backup_database() {
   fi
 }
 
+# Banner uploads are written as the container's user (uid 1000 in the image)
+# to APP_BANNERS_DIR, a bind mount of a host directory. Docker creates a
+# missing bind source owned by root, and then every upload fails with EACCES.
+# Checked before migrating or recreating anything, from a throwaway container
+# of the image about to run, so the user, the mounts and the permissions are
+# exactly the service's own.
+check_banners_dir() {
+  local result status=0 verdict mounted dir uid
+
+  echo "== Check the banners directory =="
+  result="$(docker compose run --rm --no-deps -T "$COMPOSE_APP_SERVICE" -e '
+    const fs = require("node:fs")
+    const path = require("node:path")
+    const configured = (process.env.APP_BANNERS_DIR || "").trim()
+    if (!configured) {
+      console.log("unset")
+      process.exit(0)
+    }
+    const dir = path.resolve(configured)
+    const uid = process.getuid?.() ?? "?"
+    let mounted = "unknown"
+    try {
+      const mountPoints = fs.readFileSync("/proc/self/mountinfo", "utf8").split("\n").map((line) => line.split(" ")[4])
+      mounted = mountPoints.includes(dir) ? "mounted" : "not-mounted"
+    } catch {}
+    try {
+      fs.mkdirSync(dir, { recursive: true })
+      const probe = path.join(dir, `.deploy-write-check-${process.pid}`)
+      fs.writeFileSync(probe, "")
+      fs.unlinkSync(probe)
+      console.log(`ok ${mounted} ${dir} ${uid}`)
+    } catch (error) {
+      console.log(`not-writable ${mounted} ${dir} ${uid} ${error.code || "error"}`)
+      process.exit(3)
+    }
+  ' </dev/null)" || status=$?
+
+  read -r verdict mounted dir uid _ <<<"$result" || true
+  case "$status:$verdict" in
+    0:unset)
+      echo "WARNING: APP_BANNERS_DIR is not set in $COMPOSE_APP_SERVICE: banners stay inside the container and are lost when it is recreated." >&2
+      ;;
+    0:ok)
+      echo "    $dir is writable by uid $uid"
+      if [ "$mounted" = "not-mounted" ]; then
+        echo "WARNING: $dir is not a mount: banners are lost when the container is recreated. Mount a host directory there (APP_BANNERS_DIR)." >&2
+      fi
+      ;;
+    3:not-writable)
+      echo "ERROR: uid $uid cannot write $dir in $COMPOSE_APP_SERVICE, so banner uploads would fail." >&2
+      echo "       Give the host directory mounted there (APP_BANNERS_DIR in the Compose .env, ./data/banners by default) to that uid," >&2
+      echo "       for example: sudo chown -R $uid:$uid <that directory>" >&2
+      banners_check_failed
+      ;;
+    *)
+      echo "ERROR: could not check the banners directory through $COMPOSE_APP_SERVICE (status $status): ${result:-no output}" >&2
+      banners_check_failed
+      ;;
+  esac
+}
+
+# A deploy stops here, before migrating. A rollback is the emergency way back
+# and goes on: broken uploads beat a broken app.
+# The container_name of the app service ($COMPOSE_APP_SERVICE), or nothing if
+# it has none (then Compose derives the name from the service, and a renamed
+# service cannot collide with the old container). Reads the normalised YAML of
+# `docker compose config`: services at two spaces, their keys at four.
+app_container_name() {
+  local config
+  config="$(docker compose config </dev/null 2>/dev/null)" || return 0
+  awk -v service="$COMPOSE_APP_SERVICE" '
+    /^[^ ]/ { in_services = ($0 == "services:"); in_service = 0; next }
+    in_services && /^  [^ ]/ {
+      name = $0
+      sub(/^  /, "", name)
+      sub(/:$/, "", name)
+      gsub(/["\047]/, "", name)
+      in_service = (name == service)
+      next
+    }
+    in_service && /^    container_name: / {
+      sub(/^    container_name: /, "")
+      gsub(/["\047]/, "")
+      print
+      exit
+    }
+  ' <<<"$config"
+}
+
+# The example Compose renamed the service `app` to `recuento-app` but kept
+# `container_name: recuento-app`. On an install still running the old service,
+# `up -d` of the renamed one fails on the name taken by the old container, and
+# a deploy would get there only after migrating. Stop before touching anything
+# when a container already holds the app's container_name for another service.
+check_app_container_name() {
+  local name owner
+  name="$(app_container_name)"
+  [ -n "$name" ] || return 0
+  if ! owner="$(docker inspect --type container --format '{{index .Config.Labels "com.docker.compose.service"}}' "$name" </dev/null 2>/dev/null)"; then
+    return 0
+  fi
+  [ "$owner" != "$COMPOSE_APP_SERVICE" ] || return 0
+
+  if [ -n "$owner" ]; then
+    echo "ERROR: container $name belongs to Compose service '$owner', not '$COMPOSE_APP_SERVICE': recreating $COMPOSE_APP_SERVICE would fail on that name. Nothing was changed." >&2
+    echo "Either keep the service named '$owner' in the Compose and set COMPOSE_APP_SERVICE=$owner, or, outside a vote, remove the old container once and deploy again (the app is down until that deploy finishes): docker rm -f $name" >&2
+  else
+    echo "ERROR: a container named $name that no Compose service owns already exists: recreating $COMPOSE_APP_SERVICE would fail on that name. Nothing was changed." >&2
+    echo "Outside a vote, remove it and deploy again: docker rm -f $name" >&2
+  fi
+  exit 1
+}
+
+banners_check_failed() {
+  if [ "$DEPLOY_MODE" = "rollback" ]; then
+    echo "WARNING: rolling back anyway; fix the banners directory afterwards." >&2
+    return
+  fi
+  exit 1
+}
+
 wait_until_healthy() {
   local container_id status=missing
   container_id="$(docker compose ps -q "$COMPOSE_APP_SERVICE" </dev/null)"
@@ -463,6 +639,10 @@ cleanup_old_images() {
   echo "    kept $kept, removed $removed"
 }
 
+# Before the pull, the backup and the migrations (deploy) or the recreate
+# (rollback): a container name conflict would only show up at the final up -d.
+check_app_container_name
+
 if [ "$DEPLOY_MODE" = "rollback" ]; then
   target="$ROLLBACK_TARGET"
   if [ -z "$target" ]; then
@@ -484,6 +664,8 @@ if [ "$DEPLOY_MODE" = "rollback" ]; then
     echo "== Pull image =="
     docker compose pull "$COMPOSE_APP_SERVICE" </dev/null
   fi
+
+  check_banners_dir
 
   echo "== Recreate containers =="
   docker compose up -d --no-deps "$COMPOSE_APP_SERVICE" </dev/null
@@ -516,6 +698,8 @@ fi
 
 echo "== Pull images =="
 docker compose pull "$COMPOSE_APP_SERVICE" </dev/null
+
+check_banners_dir
 
 if [ "$APPLY_MIGRATIONS_ON_DEPLOY" = "true" ]; then
   if has_service "$COMPOSE_POSTGRES_SERVICE"; then
@@ -561,97 +745,140 @@ REMOTE
   } | "$SSH_BIN" "$VPS_HOST" 'bash -se'
 }
 
-DEPLOY_MODE=deploy
-ROLLBACK_TARGET=""
-case "${1:-}" in
-  "") ;;
-  --rollback)
-    DEPLOY_MODE=rollback
-    ROLLBACK_TARGET="${2:-}"
-    ;;
-  -h | --help)
-    usage
-    exit 0
-    ;;
-  *)
-    usage >&2
-    exit 1
-    ;;
-esac
+# Sets DEPLOY_MODE, ROLLBACK_TARGET and ALLOW_DIRTY from the arguments.
+parse_args() {
+  DEPLOY_MODE=deploy
+  ROLLBACK_TARGET=""
+  ALLOW_DIRTY=false
 
-# The remote side must say it finished: a script cut short (a swallowed stdin,
-# a dropped connection) cannot pass for a successful deploy.
-REMOTE_DONE_MARKER="== Remote deploy done =="
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --rollback)
+        DEPLOY_MODE=rollback
+        if [ "$#" -gt 1 ] && [[ "$2" != -* ]]; then
+          ROLLBACK_TARGET="$2"
+          shift
+        fi
+        ;;
+      --allow-dirty)
+        ALLOW_DIRTY=true
+        ;;
+      -h | --help)
+        usage
+        exit 0
+        ;;
+      *)
+        usage >&2
+        exit 1
+        ;;
+    esac
+    shift
+  done
 
-load_env_file ".env"
-
-: "${VPS_HOST:?ERROR: VPS_HOST is required}"
-: "${REMOTE_DIR:?ERROR: REMOTE_DIR is required}"
-: "${NUXT_SITE_URL:?ERROR: NUXT_SITE_URL is required}"
-
-require_command docker
-resolve_ssh_bin
-require_command git
-
-IMAGE_NAME="${IMAGE_NAME:-ghcr.io/creup-dev/recuento}"
-IMAGE_TAG="${IMAGE_TAG:-$(git rev-parse --short HEAD)}"
-IMAGE="${IMAGE:-${IMAGE_NAME}:${IMAGE_TAG}}"
-DOCKER_PLATFORM="${DOCKER_PLATFORM:-linux/amd64}"
-APPLY_MIGRATIONS_ON_DEPLOY="${APPLY_MIGRATIONS_ON_DEPLOY:-true}"
-COMPOSE_DIR="${COMPOSE_DIR:-$REMOTE_DIR}"
-COMPOSE_APP_SERVICE="${COMPOSE_APP_SERVICE:-app}"
-COMPOSE_POSTGRES_SERVICE="${COMPOSE_POSTGRES_SERVICE:-postgres}"
-COMPOSE_NGINX_SERVICE="${COMPOSE_NGINX_SERVICE:-nginx}"
-GHCR_LOGIN="${GHCR_LOGIN:-false}"
-DEPLOY_IMAGE_RETENTION="${DEPLOY_IMAGE_RETENTION:-2}"
-DEPLOY_DB_BACKUP="${DEPLOY_DB_BACKUP:-true}"
-DEPLOY_DB_BACKUP_DIR="${DEPLOY_DB_BACKUP_DIR:-backups/recuento}"
-DEPLOY_DB_BACKUP_RETENTION="${DEPLOY_DB_BACKUP_RETENTION:-10}"
-BUILD_SITE_URL="${NUXT_DEPLOY_SITE_URL:-$NUXT_SITE_URL}"
-
-for numeric in DEPLOY_IMAGE_RETENTION DEPLOY_DB_BACKUP_RETENTION; do
-  if ! [[ "${!numeric}" =~ ^[0-9]+$ ]]; then
-    printf 'ERROR: %s must be a non-negative integer\n' "$numeric" >&2
+  if [ "$DEPLOY_MODE" = "rollback" ] && [ "$ALLOW_DIRTY" = "true" ]; then
+    printf 'ERROR: --allow-dirty is for a deploy; a rollback builds nothing\n' >&2
     exit 1
   fi
-done
+}
 
-if [ "$DEPLOY_MODE" = "rollback" ]; then
-  # A tag alone means this image name; a full reference is used as is.
-  if [ -n "$ROLLBACK_TARGET" ] && [[ "$ROLLBACK_TARGET" != */* ]]; then
-    ROLLBACK_TARGET="${IMAGE_NAME}:${ROLLBACK_TARGET}"
+main() {
+  parse_args "$@"
+
+  # The remote side must say it finished: a script cut short (a swallowed stdin,
+  # a dropped connection) cannot pass for a successful deploy.
+  REMOTE_DONE_MARKER="== Remote deploy done =="
+
+  load_env_file ".env"
+
+  : "${VPS_HOST:?ERROR: VPS_HOST is required}"
+  : "${REMOTE_DIR:?ERROR: REMOTE_DIR is required}"
+  : "${NUXT_SITE_URL:?ERROR: NUXT_SITE_URL is required}"
+
+  require_command docker
+  resolve_ssh_bin
+  require_command git
+
+  BUILD_SITE_URL="${NUXT_DEPLOY_SITE_URL:-$NUXT_SITE_URL}"
+  DIRTY_TREE=false
+  if [ "$DEPLOY_MODE" = "deploy" ]; then
+    # Before anything slow (verify, the build) and before IMAGE_TAG is set.
+    require_https_site_url "$BUILD_SITE_URL"
+    check_clean_tree
   fi
-  log "Roll back on the VPS to ${ROLLBACK_TARGET:-the previous image}"
-else
-  run_verify
-  check_open_vote "$BUILD_SITE_URL"
 
-  if [ "$GHCR_LOGIN" = "true" ]; then
-    : "${GHCR_USERNAME:?ERROR: GHCR_USERNAME is required when GHCR_LOGIN=true}"
-    : "${GHCR_TOKEN:?ERROR: GHCR_TOKEN is required when GHCR_LOGIN=true}"
-    log "GHCR login"
-    echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USERNAME" --password-stdin
+  IMAGE_NAME="${IMAGE_NAME:-ghcr.io/creup-dev/recuento}"
+  IMAGE_TAG="${IMAGE_TAG:-$(git rev-parse --short HEAD)}"
+  if [ "$DIRTY_TREE" = "true" ]; then
+    # The plain sha tag only ever names HEAD as committed.
+    IMAGE_TAG="$IMAGE_TAG-dirty-$(date -u +%Y%m%dT%H%M%SZ)"
+  fi
+  IMAGE="${IMAGE:-${IMAGE_NAME}:${IMAGE_TAG}}"
+  DOCKER_PLATFORM="${DOCKER_PLATFORM:-linux/amd64}"
+  APPLY_MIGRATIONS_ON_DEPLOY="${APPLY_MIGRATIONS_ON_DEPLOY:-true}"
+  COMPOSE_DIR="${COMPOSE_DIR:-$REMOTE_DIR}"
+  COMPOSE_APP_SERVICE="${COMPOSE_APP_SERVICE:-recuento-app}"
+  COMPOSE_POSTGRES_SERVICE="${COMPOSE_POSTGRES_SERVICE:-postgres}"
+  COMPOSE_NGINX_SERVICE="${COMPOSE_NGINX_SERVICE:-nginx}"
+  GHCR_LOGIN="${GHCR_LOGIN:-false}"
+  DEPLOY_IMAGE_RETENTION="${DEPLOY_IMAGE_RETENTION:-2}"
+  DEPLOY_DB_BACKUP="${DEPLOY_DB_BACKUP:-true}"
+  DEPLOY_DB_BACKUP_DIR="${DEPLOY_DB_BACKUP_DIR:-backups/recuento}"
+  DEPLOY_DB_BACKUP_RETENTION="${DEPLOY_DB_BACKUP_RETENTION:-10}"
+
+  local numeric
+  for numeric in DEPLOY_IMAGE_RETENTION DEPLOY_DB_BACKUP_RETENTION; do
+    if ! [[ "${!numeric}" =~ ^[0-9]+$ ]]; then
+      printf 'ERROR: %s must be a non-negative integer\n' "$numeric" >&2
+      exit 1
+    fi
+  done
+
+  if [ "$DEPLOY_MODE" = "rollback" ]; then
+    # A tag alone means this image name; a full reference is used as is.
+    if [ -n "$ROLLBACK_TARGET" ] && [[ "$ROLLBACK_TARGET" != */* ]]; then
+      ROLLBACK_TARGET="${IMAGE_NAME}:${ROLLBACK_TARGET}"
+    fi
+    log "Roll back on the VPS to ${ROLLBACK_TARGET:-the previous image}"
+  else
+    run_verify
+    check_open_vote "$BUILD_SITE_URL"
+
+    if [ "$GHCR_LOGIN" = "true" ]; then
+      : "${GHCR_USERNAME:?ERROR: GHCR_USERNAME is required when GHCR_LOGIN=true}"
+      : "${GHCR_TOKEN:?ERROR: GHCR_TOKEN is required when GHCR_LOGIN=true}"
+      log "GHCR login"
+      echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USERNAME" --password-stdin
+    fi
+
+    log "Build and push: $IMAGE"
+    if [ "$DIRTY_TREE" = "true" ]; then
+      build_and_push_image "$BUILD_SITE_URL" false
+    else
+      build_and_push_image "$BUILD_SITE_URL" true
+    fi
+
+    # The build takes minutes: a vote may have opened in the meantime.
+    check_open_vote "$BUILD_SITE_URL"
+
+    log "Deploy to VPS with docker compose"
   fi
 
-  log "Build and push: $IMAGE"
-  build_and_push_image "$BUILD_SITE_URL"
+  remote_log="$(mktemp)"
+  trap 'rm -f "$remote_log"' EXIT
+  remote_run "$DEPLOY_MODE" | tee "$remote_log"
+  if ! grep -qxF "$REMOTE_DONE_MARKER" "$remote_log"; then
+    printf 'ERROR: the remote deploy stopped before its last step\n' >&2
+    exit 1
+  fi
 
-  # The build takes minutes: a vote may have opened in the meantime.
-  check_open_vote "$BUILD_SITE_URL"
+  if [ "$DEPLOY_MODE" = "rollback" ]; then
+    printf 'Rollback finished successfully\n'
+  else
+    printf 'Deploy finished successfully\n'
+  fi
+}
 
-  log "Deploy to VPS with docker compose"
-fi
-
-remote_log="$(mktemp)"
-trap 'rm -f "$remote_log"' EXIT
-remote_run "$DEPLOY_MODE" | tee "$remote_log"
-if ! grep -qxF "$REMOTE_DONE_MARKER" "$remote_log"; then
-  printf 'ERROR: the remote deploy stopped before its last step\n' >&2
-  exit 1
-fi
-
-if [ "$DEPLOY_MODE" = "rollback" ]; then
-  printf 'Rollback finished successfully\n'
-else
-  printf 'Deploy finished successfully\n'
+# Sourcing the file (to test its functions) runs nothing.
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  main "$@"
 fi

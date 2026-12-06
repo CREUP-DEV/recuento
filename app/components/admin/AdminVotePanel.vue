@@ -1,12 +1,9 @@
 <script setup lang="ts">
 import draggable from 'vuedraggable'
-import {
-  DEFAULT_OPTION_COLORS,
-  SUGGESTED_OPTION_LABEL_KEYS,
-  getVoteShortcut,
-} from '~~/shared/constants/voteOptions'
+import { SUGGESTED_OPTION_LABEL_KEYS, getVoteShortcut } from '~~/shared/constants/voteOptions'
 import {
   buildVoteResultsText,
+  getDefaultOptionColor,
   getMobileOptionButtonStyle,
   getOptionSuggestionLabels,
   getOptionDisplayColor,
@@ -18,30 +15,16 @@ import {
   type CountUndoGate,
   useCountHistory,
 } from '@/composables/useCountHistory'
+import { getOptionButtonText } from '@/utils/initials'
+import type {
+  AdminPanelVote,
+  AdminPanelVoteOption,
+  AdminVoteDto,
+  ApiResponse,
+} from '~~/shared/types/api'
 
-interface VoteOption {
-  id: string
-  label: string
-  color: string | null
-  count: number
-  version?: number
-  shortcut: string | null
-  canWin: boolean
-}
-
-interface Vote {
-  id: string
-  slug: string
-  name: string
-  open: boolean
-  visible: boolean
-  startedAt: string | null
-  endedAt: string | null
-  minimumVotes: number | null
-  maxWinners: number | null
-  confettiEnabled: boolean
-  options: VoteOption[]
-}
+type VoteOption = AdminPanelVoteOption
+type Vote = AdminPanelVote
 
 const props = defineProps<{
   vote: Vote
@@ -149,15 +132,11 @@ async function sendCountChange(
   const result = await counts.change(optionId, delta, async () => {
     // Only an undo waits: every other request is sent without yielding.
     if (options.gate) await countHistory.passUndoGate(optionId, options.gate)
-    const res = await $fetch<{ data: { count: number; version: number } | null }>(
+    const res = await $fetch<{ data: { count: number; version: number } }>(
       `/api/admin/events/${props.eventId}/votes/${props.vote.id}/options/${optionId}/${action}`,
       action === 'set-count'
         ? { method: 'POST', body: options.body, timeout: COUNT_REQUEST_TIMEOUT_MS }
-        : {
-            method: 'POST',
-            headers: { 'x-request-id': crypto.randomUUID() },
-            timeout: COUNT_REQUEST_TIMEOUT_MS,
-          }
+        : { method: 'POST', timeout: COUNT_REQUEST_TIMEOUT_MS }
     )
     return res?.data
   })
@@ -238,7 +217,7 @@ function collectColorOverrides(options: VoteOption[]) {
   const overrides: Record<string, string> = {}
   options.forEach((option, i) => {
     if (option.color === null) {
-      overrides[option.id] = DEFAULT_OPTION_COLORS[i % DEFAULT_OPTION_COLORS.length] ?? '#93c5fd'
+      overrides[option.id] = getDefaultOptionColor(i)
     }
   })
   return overrides
@@ -313,8 +292,9 @@ async function toggleOpen() {
     clearHistory()
     emit('refresh', action === 'open' ? props.vote.id : undefined)
   } catch (err: unknown) {
-    // The conflict details sit in the h3 error's `data` (server/api/admin/
-    // events/[id]/votes/[voteId]/open.post.ts), one level inside the body.
+    // The conflict details sit in the h3 error's `data` (openVote in
+    // server/utils/voteLifecycle.ts), one level inside the body. A conflict
+    // found by the unique index carries no details and takes the generic toast.
     const { data: errorData } = getApiErrorDetails(err)
     const openEventId =
       typeof errorData.openEventId === 'string' ? errorData.openEventId : undefined
@@ -341,6 +321,8 @@ async function toggleOpen() {
         description: getApiErrorDescription(err),
         color: 'error',
       })
+      // Another admin may have opened, closed or deleted the vote meanwhile.
+      emit('refresh')
     }
   } finally {
     isTogglingOpen.value = false
@@ -383,6 +365,9 @@ async function deleteVote() {
 // ─── Option actions ───────────────────────────────────────────────────────────
 
 const pendingDeleteOptionId = ref<string | null>(null)
+const pendingDeleteOptionLabel = computed(
+  () => displayOptions.value.find((o) => o.id === pendingDeleteOptionId.value)?.label ?? ''
+)
 
 async function incrementOption(optionId: string) {
   // Records the click in the history; a failed one has left it by now.
@@ -692,7 +677,7 @@ async function updateVoteSlug() {
   if (!slug || slug === props.vote.slug) return
 
   try {
-    const response = await $fetch<{ data: Vote }>(
+    const response = await $fetch<ApiResponse<AdminVoteDto>>(
       `/api/admin/events/${props.eventId}/votes/${props.vote.id}`,
       {
         method: 'PATCH',
@@ -1137,7 +1122,7 @@ useEventListener(window, 'beforeunload', (e: BeforeUnloadEvent) => {
                   :title="option.label"
                   @click="incrementAndFlash(option.id)"
                 >
-                  <span aria-hidden="true">{{ option.shortcut ?? '?' }}</span>
+                  <span aria-hidden="true">{{ getOptionButtonText(option) }}</span>
                 </button>
 
                 <div class="flex gap-2">
@@ -1217,7 +1202,11 @@ useEventListener(window, 'beforeunload', (e: BeforeUnloadEvent) => {
   </div>
 
   <!-- Delete vote confirmation -->
-  <UModal v-model:open="showDeleteVoteModal">
+  <UModal
+    v-model:open="showDeleteVoteModal"
+    :title="t('admin.deleteVote')"
+    :description="t('admin.deleteVoteConfirmMessage', { name: vote.name })"
+  >
     <template #content>
       <div class="p-6">
         <h3 class="text-lg font-semibold">{{ t('admin.deleteVote') }}</h3>
@@ -1235,16 +1224,17 @@ useEventListener(window, 'beforeunload', (e: BeforeUnloadEvent) => {
   </UModal>
 
   <!-- Delete option confirmation -->
-  <UModal :open="pendingDeleteOptionId !== null" @update:open="pendingDeleteOptionId = null">
+  <UModal
+    :open="pendingDeleteOptionId !== null"
+    :title="t('admin.deleteOption')"
+    :description="t('admin.deleteOptionMessage', { name: pendingDeleteOptionLabel })"
+    @update:open="pendingDeleteOptionId = null"
+  >
     <template #content>
       <div class="p-6">
         <h3 class="text-lg font-semibold">{{ t('admin.deleteOption') }}</h3>
         <p class="text-muted mt-2">
-          {{
-            t('admin.deleteOptionMessage', {
-              name: displayOptions.find((o) => o.id === pendingDeleteOptionId)?.label ?? '',
-            })
-          }}
+          {{ t('admin.deleteOptionMessage', { name: pendingDeleteOptionLabel }) }}
         </p>
         <div class="mt-6 flex justify-end gap-3">
           <UButton variant="ghost" color="neutral" @click="pendingDeleteOptionId = null">
@@ -1257,7 +1247,7 @@ useEventListener(window, 'beforeunload', (e: BeforeUnloadEvent) => {
   </UModal>
 
   <!-- Settings summary -->
-  <UModal v-model:open="showSettingsModal">
+  <UModal v-model:open="showSettingsModal" :title="t('admin.voteSettings')">
     <template #content>
       <div class="p-6">
         <h3 class="text-lg font-semibold">{{ t('admin.voteSettings') }}</h3>

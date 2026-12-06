@@ -1,3 +1,4 @@
+import { defineEventHandler } from 'h3'
 import { and, count, eq, isNull } from 'drizzle-orm'
 import { db } from '#db'
 import { events, votes } from '#db/schema'

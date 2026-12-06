@@ -1,32 +1,30 @@
 <script setup lang="ts">
-import type { ActiveVoteData } from '~/composables/useActiveVote'
+import type { ActiveVoteData } from '@/composables/useActiveVote'
+import type { ApiListResponse, ApiResponse, PublicEventDto } from '~~/shared/types/api'
 
 const { t } = useI18n()
 const localePath = useLocalePath()
 
-interface PublicEventListResponse {
-  data: Array<{
-    id: string
-    slug: string
-    name: string
-    banner: string | null
-    startDate: string
-    endDate: string
-  }>
-}
-
-const { data: activeData, refresh: refreshActiveVote } = await useFetch<{
-  data: ActiveVoteData | null
-}>('/api/votes/active')
+const { data: activeData, refresh: refreshActiveVote } =
+  await useFetch<ApiResponse<ActiveVoteData | null>>('/api/votes/active')
+useLastGoodData(activeData)
 const activeVote = computed(() => activeData.value?.data ?? null)
 const activeVotePath = computed(() => {
   if (!activeVote.value?.event) return '/'
   return `/${activeVote.value.event.slug || activeVote.value.event.id}/${activeVote.value.slug || activeVote.value.id}`
 })
 
-const { data: eventsData, refresh: refreshEvents } =
-  await useFetch<PublicEventListResponse>('/api/events')
+const {
+  data: eventsData,
+  error: eventsError,
+  status: eventsStatus,
+  refresh: refreshEvents,
+} = await useFetch<ApiListResponse<PublicEventDto>>('/api/events')
+// SSE-triggered refreshes that fail keep the last list on screen.
+useLastGoodData(eventsData)
 const events = computed(() => eventsData.value?.data ?? [])
+// Failed with nothing to show: an error with a retry, not "no events".
+const eventsFailed = computed(() => !eventsData.value && Boolean(eventsError.value))
 
 function refreshHome() {
   void refreshActiveVote()
@@ -65,7 +63,7 @@ useSeoMeta({
       <span class="text-lg font-bold">{{ t('votes.activeNow') }}</span>
       <span class="text-white/80">-</span>
       <span class="font-medium">{{ activeVote.name }}</span>
-      <UIcon name="i-tabler-arrow-right" class="ml-auto size-5" />
+      <UIcon name="i-tabler-arrow-right" class="ml-auto size-5" aria-hidden="true" />
     </NuxtLink>
 
     <!-- Local vote tool -->
@@ -95,7 +93,16 @@ useSeoMeta({
       </h1>
     </div>
 
-    <div v-if="events.length > 0" class="stagger-list grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+    <ErrorState
+      v-if="eventsFailed"
+      :retrying="eventsStatus === 'pending'"
+      @retry="refreshEvents()"
+    />
+
+    <div
+      v-else-if="events.length > 0"
+      class="stagger-list grid gap-6 sm:grid-cols-2 lg:grid-cols-3"
+    >
       <EventCard
         v-for="ev in events"
         :id="ev.id"
@@ -109,7 +116,7 @@ useSeoMeta({
     </div>
 
     <div v-else class="animate-fade-in py-24 text-center">
-      <UIcon name="i-tabler-calendar-off" class="text-muted mx-auto size-16" />
+      <UIcon name="i-tabler-calendar-off" class="text-muted mx-auto size-16" aria-hidden="true" />
       <p class="text-muted mt-4 text-lg">{{ t('events.noEvents') }}</p>
     </div>
   </UContainer>

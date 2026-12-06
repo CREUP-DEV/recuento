@@ -1,19 +1,13 @@
 <script setup lang="ts">
+import type { ApiListResponse, PublicEventDto } from '~~/shared/types/api'
+
 const { t } = useI18n()
 
-interface EventListResponse {
-  data: Array<{
-    id: string
-    slug: string
-    name: string
-    banner: string | null
-    startDate: string
-    endDate: string
-  }>
-}
-
-const { data } = await useFetch<EventListResponse>('/api/events')
+const { data, error, status, refresh } =
+  await useFetch<ApiListResponse<PublicEventDto>>('/api/events')
 const eventList = computed(() => data.value?.data ?? [])
+// Failed with nothing to show: an error with a retry, not "no events".
+const loadFailed = computed(() => !data.value && Boolean(error.value))
 
 useSeoMeta({ title: () => t('events.title') })
 </script>
@@ -24,7 +18,12 @@ useSeoMeta({ title: () => t('events.title') })
       {{ t('events.title') }}
     </h1>
 
-    <div v-if="eventList.length > 0" class="stagger-list grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+    <ErrorState v-if="loadFailed" :retrying="status === 'pending'" @retry="refresh()" />
+
+    <div
+      v-else-if="eventList.length > 0"
+      class="stagger-list grid gap-6 sm:grid-cols-2 lg:grid-cols-3"
+    >
       <EventCard
         v-for="ev in eventList"
         :id="ev.id"
@@ -38,7 +37,7 @@ useSeoMeta({ title: () => t('events.title') })
     </div>
 
     <div v-else class="py-24 text-center">
-      <UIcon name="i-tabler-calendar-off" class="text-muted mx-auto size-12" />
+      <UIcon name="i-tabler-calendar-off" class="text-muted mx-auto size-12" aria-hidden="true" />
       <p class="text-muted mt-4 text-lg">{{ t('events.noEvents') }}</p>
     </div>
   </div>

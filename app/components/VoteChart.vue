@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { getOptionDisplayColor } from '~~/shared/utils/votePresentation'
+import { orderVoteOptionsForDisplay, roundVotePercentages } from '@/utils/votePercentages'
 
 const { t } = useI18n()
 const { formatNumber } = useLocaleFormatting()
@@ -18,94 +19,19 @@ const props = defineProps<{
   isOpen?: boolean
 }>()
 
-const displayOptions = computed(() =>
-  props.isOpen ? props.options : [...props.options].sort((a, b) => b.count - a.count)
-)
+const displayOptions = computed(() => orderVoteOptionsForDisplay(props.options, props.isOpen))
 
 const totalVotes = computed(() => props.options.reduce((sum, o) => sum + o.count, 0))
-const liveAnnouncement = ref('')
-let liveAnnouncementTimeout: ReturnType<typeof setTimeout> | null = null
 
 function isWinner(optionId: string) {
   return props.winnerIds ? props.winnerIds.includes(optionId) : false
 }
 
-watch(
-  () =>
-    props.options.map((option) => ({ id: option.id, label: option.label, count: option.count })),
-  (nextOptions, previousOptions) => {
-    if (!previousOptions || previousOptions.length === 0) {
-      return
-    }
-
-    const changedOption = nextOptions.find((option) => {
-      const previousOption = previousOptions.find((entry) => entry.id === option.id)
-      return previousOption && previousOption.count !== option.count
-    })
-
-    if (!changedOption) {
-      return
-    }
-
-    const previousOption = previousOptions.find((option) => option.id === changedOption.id)
-    if (!previousOption) {
-      return
-    }
-
-    liveAnnouncement.value = t(
-      changedOption.count > previousOption.count
-        ? 'accessibility.voteCountIncreased'
-        : 'accessibility.voteCountDecreased',
-      {
-        option: changedOption.label,
-        count: formatNumber(changedOption.count),
-      }
-    )
-
-    if (liveAnnouncementTimeout) {
-      clearTimeout(liveAnnouncementTimeout)
-    }
-
-    liveAnnouncementTimeout = setTimeout(() => {
-      liveAnnouncement.value = ''
-      liveAnnouncementTimeout = null
-    }, 1_500)
-  }
-)
-
-onBeforeUnmount(() => {
-  if (liveAnnouncementTimeout) {
-    clearTimeout(liveAnnouncementTimeout)
-  }
-})
-
-const roundedPcts = computed(() => {
-  const total = totalVotes.value
-  if (total === 0) return displayOptions.value.map(() => 0)
-
-  const exact = displayOptions.value.map((o) => (o.count / total) * 100)
-  const floored = exact.map(Math.floor)
-  const remainders = exact.map((v, i) => ({ i, r: v - (floored[i] ?? 0) }))
-  const diff = 100 - floored.reduce((a, b) => a + b, 0)
-
-  const result = [...floored]
-  remainders
-    .sort((a, b) => b.r - a.r)
-    .slice(0, diff)
-    .forEach(({ i }) => {
-      result[i] = (result[i] ?? 0) + 1
-    })
-
-  return result
-})
+const roundedPcts = computed(() => roundVotePercentages(displayOptions.value.map((o) => o.count)))
 </script>
 
 <template>
   <div class="space-y-3">
-    <p class="sr-only" aria-live="polite">
-      {{ liveAnnouncement }}
-    </p>
-
     <TransitionGroup name="list" tag="div" class="space-y-2">
       <div v-for="(option, index) in displayOptions" :key="option.id" class="group">
         <div class="mb-1.5 flex items-center justify-between gap-3">
@@ -119,13 +45,13 @@ const roundedPcts = computed(() => {
             <UIcon
               v-if="isWinner(option.id)"
               name="i-tabler-trophy"
-              class="size-5 shrink-0 text-yellow-500"
+              class="text-warning size-5 shrink-0"
               :aria-label="t('accessibility.winner')"
             />
             <UIcon
               v-else-if="option.thresholdReached && option.canWin !== false"
               name="i-tabler-check"
-              class="size-5 shrink-0 text-green-500"
+              class="text-success size-5 shrink-0"
               :aria-label="t('accessibility.thresholdReached')"
             />
           </div>
@@ -150,7 +76,7 @@ const roundedPcts = computed(() => {
     </div>
 
     <p v-if="minimumVotes" class="text-muted text-sm">
-      {{ t('votes.minimumVotesInfo', { count: minimumVotes }) }}
+      {{ t('votes.minimumVotesInfo', { count: formatNumber(minimumVotes) }, minimumVotes) }}
     </p>
 
     <!-- Screen-reader accessible data table -->

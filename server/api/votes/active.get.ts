@@ -1,7 +1,8 @@
+import { defineEventHandler } from 'h3'
 import { and, asc, desc, eq, isNull } from 'drizzle-orm'
-import { db } from '../../db'
-import { votes, events, voteOptions } from '../../db/schema'
-import { toPublicEvent, toPublicVote } from '../../utils/publicDtos'
+import { db } from '#db'
+import { votes, events, voteOptions } from '#db/schema'
+import { toPublicEvent, toPublicVote } from '#server-utils/publicDtos'
 
 export default defineEventHandler(async () => {
   const [activeVoteRow] = await db

@@ -1,33 +1,15 @@
 <script setup lang="ts">
-const { t, locale } = useI18n()
-const { setLocale } = useI18n()
+import { useLocaleSwitcher } from '@/composables/useLocaleSwitcher'
+
+const { t } = useI18n()
 const localePath = useLocalePath()
 const { activeVote } = useActiveVote()
 const { session } = useAuth()
+const { localeItems, currentLocaleFlag } = useLocaleSwitcher()
 const activeVotePath = computed(() => {
   if (!activeVote.value?.event) return '/'
   return `/${activeVote.value.event.slug || activeVote.value.event.id}/${activeVote.value.slug || activeVote.value.id}`
 })
-
-const defaultLocaleItem = computed(
-  () => ({ code: 'es', flag: 'i-circle-flags-es', name: t('locales.es') }) as const
-)
-
-const localeItems = computed(
-  () =>
-    [
-      { code: 'es', flag: 'i-circle-flags-es', name: t('locales.es') },
-      { code: 'en', flag: 'i-circle-flags-gb', name: t('locales.en') },
-    ] as const
-)
-
-const currentLocale = computed(
-  () => localeItems.value.find((l) => l.code === locale.value) ?? defaultLocaleItem.value
-)
-
-async function switchLocale(code: 'es' | 'en') {
-  await setLocale(code)
-}
 </script>
 
 <template>
@@ -61,21 +43,12 @@ async function switchLocale(code: 'es' | 'en') {
 
       <div class="flex-1" />
 
-      <UDropdownMenu
-        :modal="false"
-        :items="
-          localeItems.map((l) => ({
-            label: l.name,
-            icon: l.flag,
-            onSelect: () => switchLocale(l.code),
-          }))
-        "
-      >
+      <UDropdownMenu :modal="false" :items="localeItems">
         <UButton
           variant="ghost"
           color="neutral"
           size="sm"
-          :icon="currentLocale.flag"
+          :icon="currentLocaleFlag"
           :aria-label="t('accessibility.changeLanguage')"
           :title="t('accessibility.changeLanguage')"
         />

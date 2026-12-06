@@ -1,6 +1,8 @@
+import { defineEventHandler, getRouterParam } from 'h3'
 import { and, eq, isNull, or } from 'drizzle-orm'
 import { db } from '#db'
 import { events } from '#db/schema'
+import { apiError } from '#server-utils/apiErrors'
 
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')

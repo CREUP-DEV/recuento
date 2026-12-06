@@ -1,3 +1,4 @@
+import { defineEventHandler } from 'h3'
 import { listAdminAccess } from '#server-utils/adminAccess'
 
 export default defineEventHandler(async () => {

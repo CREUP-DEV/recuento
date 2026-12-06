@@ -1,12 +1,14 @@
 import { eq } from 'drizzle-orm'
+import { defineEventHandler, getRouterParam } from 'h3'
 import { db } from '#db'
 import { votes } from '#db/schema'
+import { apiError, readValidatedJsonBody } from '#server-utils/apiErrors'
 import { pickDefined } from '#server-utils/pickDefined'
 import { requireVoteInAdminScope } from '#server-utils/adminVoteScope'
 import { emitContentChanged, emitVoteStatusChange } from '#server-utils/sseManager'
 import { emitVoteCountUpdate } from '#server-utils/voteCountEmitter'
 import { updateVoteSchema } from '#validation/votes'
-import { generateVoteSlug } from '#server-utils/slug'
+import { generateVoteSlug, isVoteSlugConflict } from '#server-utils/slug'
 import { writeAuditLog } from '#server-utils/auditLog'
 
 export default defineEventHandler(async (event) => {
@@ -36,15 +38,25 @@ export default defineEventHandler(async (event) => {
     'maxWinners',
     'confettiEnabled',
   ])
-  if (data.name && data.slug === undefined && data.name !== currentVote.name) {
-    updateData.slug = await generateVoteSlug(data.name, eventId, db, voteId)
-  }
+  const renamedWithoutSlug =
+    data.name && data.slug === undefined && data.name !== currentVote.name ? data.name : null
 
   if (Object.keys(updateData).length === 0) {
     throw apiError(400, 'missingUpdateFields')
   }
 
-  const [updated] = await db.update(votes).set(updateData).where(eq(votes.id, voteId)).returning()
+  // A transaction keeps the slug's advisory lock until the update commits.
+  const [updated] = await db
+    .transaction(async (tx) => {
+      if (renamedWithoutSlug) {
+        updateData.slug = await generateVoteSlug(renamedWithoutSlug, eventId, tx, voteId)
+      }
+      return tx.update(votes).set(updateData).where(eq(votes.id, voteId)).returning()
+    })
+    .catch((error: unknown) => {
+      if (isVoteSlugConflict(error)) throw apiError(409, 'voteSlugTaken')
+      throw error
+    })
 
   if (!updated) {
     throw apiError(404, 'voteNotFound')

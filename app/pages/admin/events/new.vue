@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import type { AdminEventDto, ApiResponse } from '~~/shared/types/api'
+
 definePageMeta({
   layout: 'admin',
 })
@@ -17,13 +19,6 @@ const form = ref({
 
 const isSubmitting = ref(false)
 
-interface CreateEventResponse {
-  data: {
-    id: string
-    slug: string
-  }
-}
-
 async function submit() {
   if (!form.value.name || !form.value.startDate || !form.value.endDate) {
     toast.add({ title: t('admin.toasts.fieldsRequired'), color: 'warning' })
@@ -32,7 +27,7 @@ async function submit() {
 
   isSubmitting.value = true
   try {
-    const result = await $fetch<CreateEventResponse>('/api/admin/events', {
+    const result = await $fetch<ApiResponse<AdminEventDto>>('/api/admin/events', {
       method: 'POST',
       body: form.value,
     })

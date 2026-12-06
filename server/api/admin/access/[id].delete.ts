@@ -1,5 +1,7 @@
+import { defineEventHandler, getRouterParam, setResponseStatus } from 'h3'
 import { eq } from 'drizzle-orm'
 import { db } from '#db'
+import { apiError } from '#server-utils/apiErrors'
 import { adminAccess } from '#db/schema'
 import { assertAdminAccessCanBeRevoked, getAdminAccessForUpdate } from '#server-utils/adminAccess'
 import { writeAuditLog } from '#server-utils/auditLog'
@@ -25,5 +27,6 @@ export default defineEventHandler(async (event) => {
     before: removed,
   })
 
-  return { data: { success: true } }
+  setResponseStatus(event, 204)
+  return null
 })

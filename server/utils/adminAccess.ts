@@ -1,7 +1,7 @@
 import { logError } from './logger'
 import { and, desc, eq, inArray, sql } from 'drizzle-orm'
-import { db } from '../db'
-import { accounts, adminAccess, sessions, users } from '../db/schema'
+import { db } from '#db'
+import { accounts, adminAccess, sessions, users } from '#db/schema'
 import { apiError } from './apiErrors'
 
 export interface AdminAccessListItem {

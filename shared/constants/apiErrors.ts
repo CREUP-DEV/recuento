@@ -23,6 +23,7 @@ export const API_ERROR_KEYS = [
   'eventCreateFailed',
   'eventHasOpenVote',
   'eventNotFound',
+  'eventSlugTaken',
   'forbidden',
   'invalidBannerPath',
   'invalidColor',
@@ -40,6 +41,7 @@ export const API_ERROR_KEYS = [
   'requiredId',
   'requiredIds',
   'requiredShortcutSingleCharacter',
+  'slugGenerationFailed',
   'unauthorized',
   'voteAlreadyClosed',
   'voteAlreadyOpen',
@@ -52,8 +54,8 @@ export const API_ERROR_KEYS = [
   'voteOpenBlockedByHiddenEvent',
   'voteOpenBlockedByHiddenVote',
   'voteOpenConflict',
-  'voteOpenFailed',
   'voteResultSettingsLocked',
+  'voteSlugTaken',
 ] as const
 
 export type ApiErrorKey = (typeof API_ERROR_KEYS)[number]

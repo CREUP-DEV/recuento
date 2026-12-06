@@ -2,7 +2,8 @@
 import { parseDate, getLocalTimeZone } from '@internationalized/date'
 import type { DateValue } from '@internationalized/date'
 
-const { t, locale } = useI18n()
+const { t } = useI18n()
+const { languageTag } = useLocaleFormatting()
 
 const props = defineProps<{
   modelValue: string
@@ -30,7 +31,9 @@ function formatDisplay(dateStr: string): string {
   if (!dateStr) return t('admin.selectDate')
   try {
     const d = parseDate(dateStr)
-    return new Intl.DateTimeFormat(locale.value, { dateStyle: 'long' }).format(
+    // Local midnight formatted in the local zone: the same calendar day
+    // everywhere, so no APP_TIME_ZONE here.
+    return new Intl.DateTimeFormat(languageTag(), { dateStyle: 'long' }).format(
       d.toDate(getLocalTimeZone())
     )
   } catch {

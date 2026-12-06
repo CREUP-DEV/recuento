@@ -1,9 +1,11 @@
+import { defineEventHandler, getRouterParam } from 'h3'
 import { eq } from 'drizzle-orm'
 import { db } from '#db'
 import { adminAccess } from '#db/schema'
 import { assertAdminAccessCanBeRevoked, getAdminAccessForUpdate } from '#server-utils/adminAccess'
 import { writeAuditLog } from '#server-utils/auditLog'
 import { updateAdminAccessSchema } from '#validation/adminAccess'
+import { apiError, readValidatedJsonBody } from '#server-utils/apiErrors'
 
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')

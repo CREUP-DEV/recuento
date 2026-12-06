@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import type { NavigationMenuItem } from '@nuxt/ui'
 import { useMediaQuery } from '@vueuse/core'
-import { useAuth } from '~/composables/useAuth'
-import { getInitials } from '~/utils/initials'
+import { useAuth } from '@/composables/useAuth'
+import { useLocaleSwitcher } from '@/composables/useLocaleSwitcher'
+import { getInitials } from '@/utils/initials'
 import { ADMIN_ROUTES } from '~~/shared/constants/adminRoutes'
 
-const { t, locale, setLocale } = useI18n()
+const { t } = useI18n()
 const { session, signOut } = useAuth()
 const localePath = useLocalePath()
 
@@ -94,25 +95,7 @@ const toggleSidebarLabel = computed(() =>
   sidebarOpen.value ? t('accessibility.collapseSidebar') : t('accessibility.expandSidebar')
 )
 
-const defaultLocaleItem = computed(
-  () => ({ code: 'es', flag: 'i-circle-flags-es', name: t('locales.es') }) as const
-)
-
-const localeItems = computed(
-  () =>
-    [
-      { code: 'es', flag: 'i-circle-flags-es', name: t('locales.es') },
-      { code: 'en', flag: 'i-circle-flags-gb', name: t('locales.en') },
-    ] as const
-)
-
-const currentLocale = computed(
-  () => localeItems.value.find((item) => item.code === locale.value) ?? defaultLocaleItem.value
-)
-
-async function switchLocale(code: 'es' | 'en') {
-  await setLocale(code)
-}
+const { localeItems, currentLocaleFlag } = useLocaleSwitcher()
 
 useHead({
   titleTemplate: (titleChunk) =>
@@ -294,21 +277,12 @@ useHead({
             </div>
           </Transition>
           <div class="flex-1" />
-          <UDropdownMenu
-            :modal="false"
-            :items="
-              localeItems.map((item) => ({
-                label: item.name,
-                icon: item.flag,
-                onSelect: () => switchLocale(item.code),
-              }))
-            "
-          >
+          <UDropdownMenu :modal="false" :items="localeItems">
             <UButton
               variant="ghost"
               color="neutral"
               size="sm"
-              :icon="currentLocale.flag"
+              :icon="currentLocaleFlag"
               :aria-label="t('accessibility.changeLanguage')"
               :title="t('accessibility.changeLanguage')"
             />

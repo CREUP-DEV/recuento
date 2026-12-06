@@ -3,13 +3,15 @@ import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { API_ERROR_KEYS } from '~~/shared/constants/apiErrors'
+import { DEFAULT_LOCALE_CODE, LOCALE_DEFINITIONS } from '~~/shared/constants/locales'
+import { SUGGESTED_OPTION_LABEL_KEYS } from '~~/shared/constants/voteOptions'
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url))
 
 type Messages = Map<string, unknown>
 
-function readLocale(locale: string): unknown {
-  return JSON.parse(readFileSync(join(ROOT, 'i18n/locales', `${locale}.json`), 'utf8'))
+function readLocale(file: string): unknown {
+  return JSON.parse(readFileSync(join(ROOT, 'i18n/locales', file), 'utf8'))
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -57,6 +59,30 @@ function findPlaceholderMismatches(a: Messages, b: Messages) {
     if (placeholdersA !== placeholdersB) {
       mismatches.push(`${key}: {${placeholdersA}} vs {${placeholdersB}}`)
     }
+  }
+
+  return mismatches
+}
+
+/**
+ * How many plural forms a message has: vue-i18n splits on `|`. A literal pipe
+ * would be written `{'|'}`, so interpolations are dropped before counting.
+ */
+function countPluralForms(message: unknown): number {
+  if (typeof message !== 'string') return 0
+  return message.replace(/\{[^}]*\}/g, '').split('|').length
+}
+
+function findPluralFormMismatches(a: Messages, b: Messages) {
+  const mismatches: string[] = []
+
+  for (const [key, valueA] of a) {
+    if (!b.has(key)) continue
+
+    const formsA = countPluralForms(valueA)
+    const formsB = countPluralForms(b.get(key))
+
+    if (formsA !== formsB) mismatches.push(`${key}: ${formsA} vs ${formsB}`)
   }
 
   return mismatches
@@ -125,8 +151,73 @@ function listSourceFiles(dir: string): string[] {
   })
 }
 
-const es = flattenMessages(readLocale('es'))
-const en = flattenMessages(readLocale('en'))
+// Comments that start a line (block and JSDoc comments, `//` lines) and HTML
+// comments, so a key named only in a comment still counts as unused. Strings
+// such as '/api/admin/**' never start a line, so code is left alone.
+const COMMENT_PATTERN = /^\s*\/\*[\s\S]*?\*\/|^\s*\/\/.*$|<!--[\s\S]*?-->/gm
+// A dotted name in quotes: `t('a.b')`, `keypath="a.b"`, `messageKey: 'errors.x'`.
+const QUOTED_KEY_PATTERN = /(['"`])([A-Za-z_$][\w$]*(?:\.[\w$]+)+)\1/g
+// The static start of a key built at runtime: t(`prefix.${name}`).
+const DYNAMIC_PREFIX_PATTERN = /(?<![\w$.])(?:\$t|t|te)\(\s*`([^`$]*)\$\{/g
+
+function stripComments(source: string) {
+  return source.replace(COMMENT_PATTERN, '')
+}
+
+/** Every complete dotted string literal in the sources, comments excluded. */
+function collectReferencedKeys(sources: readonly string[]) {
+  const keys = new Set<string>()
+
+  for (const source of sources) {
+    for (const [, , key] of stripComments(source).matchAll(QUOTED_KEY_PATTERN)) keys.add(key!)
+  }
+
+  return keys
+}
+
+function collectDynamicKeyPrefixes(sources: readonly string[]) {
+  const prefixes = new Set<string>()
+
+  for (const source of sources) {
+    for (const [, prefix] of stripComments(source).matchAll(DYNAMIC_PREFIX_PATTERN)) {
+      prefixes.add(prefix!)
+    }
+  }
+
+  return prefixes
+}
+
+function findUnusedKeys(
+  messages: Messages,
+  referenced: ReadonlySet<string>,
+  dynamicKeys: ReadonlySet<string>
+) {
+  return [...messages.keys()].filter((key) => !referenced.has(key) && !dynamicKeys.has(key))
+}
+
+// Keys the code builds at runtime with t(`prefix.${name}`), by prefix. Each
+// prefix lists exactly the keys it can produce (never "anything under it"), so
+// a dead key that shares the prefix is still reported. A new dynamic key in the
+// code fails the test below until its prefix is added here.
+const DYNAMIC_KEYS: Record<string, readonly string[]> = {
+  // useApiErrorMessage: `apiErrors.${messageKey}`, one per server error key.
+  'apiErrors.': API_ERROR_KEYS,
+  // getOptionSuggestionLabels (shared/utils/votePresentation.ts).
+  'voteOptions.suggestions.': SUGGESTED_OPTION_LABEL_KEYS.flat(),
+  // VoteStatus.vue: `votes.${status}`, where status is 'open' or 'closed'.
+  'votes.': ['open', 'closed'],
+}
+
+const dynamicKeys = new Set(
+  Object.entries(DYNAMIC_KEYS).flatMap(([prefix, names]) => names.map((name) => prefix + name))
+)
+
+// Every locale nuxt.config.ts registers, from the same list.
+const locales = LOCALE_DEFINITIONS.map(
+  (locale) => [locale.code, flattenMessages(readLocale(locale.file))] as const
+)
+const es = new Map(locales).get(DEFAULT_LOCALE_CODE)!
+const otherLocales = locales.filter(([code]) => code !== DEFAULT_LOCALE_CODE)
 
 describe('i18n helpers', () => {
   // Synthetic inputs: proof that each check can report a problem.
@@ -179,6 +270,54 @@ describe('i18n helpers', () => {
     ])
   })
 
+  it('counts plural forms, ignoring interpolations', () => {
+    expect(countPluralForms(base.get('greeting'))).toBe(1)
+    expect(countPluralForms(base.get('count'))).toBe(2)
+    expect(countPluralForms("Sin votos | {count} voto | {count} votos {'|'} x")).toBe(3)
+    expect(countPluralForms(3)).toBe(0)
+  })
+
+  it('reports keys whose plural forms differ between locales', () => {
+    const other = flattenMessages({
+      greeting: 'Hello {name} | Hello all',
+      count: '{count} votes',
+      list: 'Item {0}',
+      literal: "Type {'@'}",
+    })
+
+    expect(findPluralFormMismatches(base, other)).toEqual(['greeting: 1 vs 2', 'count: 2 vs 1'])
+  })
+
+  it('collects quoted keys and dynamic prefixes, skipping comments', () => {
+    const source = `
+      // t('comment.line')
+      /** t('comment.block') */
+      <!-- {{ t('comment.html') }} -->
+      <i18n-t keypath="a.one" /> <i18n-t :keypath="'a.two'" />
+      const key = cond ? 'a.three' : "a.four"
+      fetch('/api/admin/**'); t('a.five') // trailing note
+      t(\`votes.\${status}\`); te( \`apiErrors.\${key}\`); format(\`no.\${x}\`)
+      'not a key' + 'single'
+    `
+
+    expect([...collectReferencedKeys([source])].sort()).toEqual([
+      'a.five',
+      'a.four',
+      'a.one',
+      'a.three',
+      'a.two',
+    ])
+    expect([...collectDynamicKeyPrefixes([source])].sort()).toEqual(['apiErrors.', 'votes.'])
+  })
+
+  it('reports keys neither referenced nor built dynamically', () => {
+    const messages = flattenMessages({ a: { used: 'x', dynamic: 'y', dead: 'z' } })
+
+    expect(findUnusedKeys(messages, new Set(['a.used']), new Set(['a.dynamic']))).toEqual([
+      'a.dead',
+    ])
+  })
+
   it('reports empty, blank and non-string messages', () => {
     const messages = flattenMessages({ a: '', b: '  ', c: 'ok', d: 3, e: ['x'], f: null })
 
@@ -223,28 +362,40 @@ describe('i18n helpers', () => {
 })
 
 describe('locale files', () => {
-  it('es.json and en.json have the same key paths', () => {
-    const { onlyInA, onlyInB } = diffKeys(es, en)
-
-    expect({ onlyInEs: onlyInA, onlyInEn: onlyInB }).toEqual({ onlyInEs: [], onlyInEn: [] })
+  it('cover the default locale and at least one other', () => {
+    expect(es).toBeDefined()
+    expect(otherLocales.length).toBeGreaterThan(0)
   })
 
-  it('use the same placeholders for each key in both locales', () => {
-    expect(findPlaceholderMismatches(es, en)).toEqual([])
+  it.each(otherLocales)('es and %s have the same key paths', (_code, messages) => {
+    const { onlyInA, onlyInB } = diffKeys(es, messages)
+
+    expect({ onlyInEs: onlyInA, onlyInOther: onlyInB }).toEqual({ onlyInEs: [], onlyInOther: [] })
   })
 
-  it('have no empty or non-string messages', () => {
-    expect({ es: findInvalidMessages(es), en: findInvalidMessages(en) }).toEqual({
-      es: [],
-      en: [],
-    })
+  it.each(otherLocales)('es and %s use the same placeholders for each key', (_code, messages) => {
+    expect(findPlaceholderMismatches(es, messages)).toEqual([])
   })
 
-  it.each([
-    ['es', es],
-    ['en', en],
-  ])('%s translates exactly the API error keys', (_locale, messages) => {
+  it.each(otherLocales)('es and %s have the same plural forms for each key', (_code, messages) => {
+    expect(findPluralFormMismatches(es, messages)).toEqual([])
+  })
+
+  it.each(locales)('%s has no empty or non-string messages', (_code, messages) => {
+    expect(findInvalidMessages(messages)).toEqual([])
+  })
+
+  it.each(locales)('%s translates exactly the API error keys', (_code, messages) => {
     expect(findApiErrorKeyIssues(messages, API_ERROR_KEYS)).toEqual({ missing: [], unknown: [] })
+  })
+
+  // The language switchers translate each locale's name with `nameKey`.
+  it.each(locales)('%s names every locale', (_code, messages) => {
+    const missing = LOCALE_DEFINITIONS.map((locale) => locale.nameKey).filter(
+      (key) => typeof messages.get(key) !== 'string'
+    )
+
+    expect(missing).toEqual([])
   })
 })
 
@@ -275,5 +426,27 @@ describe('translation keys used in app/', () => {
       .map(({ file, key }) => `${file}: ${key}`)
 
     expect(missing).toEqual([])
+  })
+})
+
+describe('unused translation keys', () => {
+  const sources = ['app', 'server', 'shared'].flatMap((dir) =>
+    listSourceFiles(join(ROOT, dir)).map((file) => readFileSync(file, 'utf8'))
+  )
+
+  it('every dynamic key prefix in the code is listed in DYNAMIC_KEYS', () => {
+    expect([...collectDynamicKeyPrefixes(sources)].sort()).toEqual(Object.keys(DYNAMIC_KEYS).sort())
+  })
+
+  it('every key in DYNAMIC_KEYS exists in es.json as a message', () => {
+    expect([...dynamicKeys].filter((key) => typeof es.get(key) !== 'string')).toEqual([])
+  })
+
+  it('every es.json key is used in app/, server/ or shared/', () => {
+    const referenced = collectReferencedKeys(sources)
+
+    // Guards against a pattern that matches nothing.
+    expect(referenced.size).toBeGreaterThan(300)
+    expect(findUnusedKeys(es, referenced, dynamicKeys)).toEqual([])
   })
 })

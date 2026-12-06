@@ -1,3 +1,5 @@
+import { formatLocaleDate, formatLocaleDateRange, type LocaleDateStyle } from '@/utils/localeDates'
+
 export function useLocaleFormatting() {
   const { localeProperties } = useI18n()
 
@@ -6,41 +8,27 @@ export function useLocaleFormatting() {
   }
 
   function formatDate(dateStr: string) {
-    try {
-      return new Intl.DateTimeFormat(bcp47(), {
-        year: 'numeric',
-        month: 'long',
-        day: 'numeric',
-      }).format(new Date(dateStr))
-    } catch {
-      return dateStr
-    }
+    return formatLocaleDate(bcp47(), dateStr, 'long')
   }
 
   function formatDateShort(dateStr: string) {
-    try {
-      return new Intl.DateTimeFormat(bcp47(), {
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric',
-      }).format(new Date(dateStr))
-    } catch {
-      return dateStr
-    }
+    return formatLocaleDate(bcp47(), dateStr, 'short')
   }
 
   function formatDateTime(dateStr: string) {
-    try {
-      return new Intl.DateTimeFormat(bcp47(), {
-        year: 'numeric',
-        month: 'long',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-      }).format(new Date(dateStr))
-    } catch {
-      return dateStr
-    }
+    return formatLocaleDate(bcp47(), dateStr, 'dateTime')
+  }
+
+  function formatDateTimeShort(dateStr: string) {
+    return formatLocaleDate(bcp47(), dateStr, 'dateTimeShort')
+  }
+
+  function formatDateRange(
+    start: string | null | undefined,
+    end: string | null | undefined,
+    style: LocaleDateStyle = 'long'
+  ) {
+    return formatLocaleDateRange(bcp47(), start, end, style)
   }
 
   function formatNumber(num: number) {
@@ -48,9 +36,12 @@ export function useLocaleFormatting() {
   }
 
   return {
+    languageTag: bcp47,
     formatDate,
     formatDateShort,
     formatDateTime,
+    formatDateTimeShort,
+    formatDateRange,
     formatNumber,
   }
 }

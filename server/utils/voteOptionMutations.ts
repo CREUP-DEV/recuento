@@ -1,0 +1,243 @@
+import type { H3Event } from 'h3'
+import type { z } from 'zod'
+import { and, asc, eq, isNull, ne, sql } from 'drizzle-orm'
+import { db } from '#db'
+import { voteOptions } from '#db/schema'
+import {
+  DEFAULT_OPTION_COLORS,
+  VOTE_SHORTCUTS,
+  getVoteShortcut,
+} from '~~/shared/constants/voteOptions'
+import type {
+  createOptionSchema,
+  reorderOptionsSchema,
+  updateOptionSchema,
+} from '#validation/options'
+import { requireOptionInAdminScope, requireVoteInAdminScope } from './adminVoteScope'
+import { apiError } from './apiErrors'
+import { writeAuditLog } from './auditLog'
+import { isUniqueViolation } from './dbErrors'
+import { pickDefined } from './pickDefined'
+import { emitContentChanged } from './sseManager'
+import { emitVoteCountUpdate } from './voteCountEmitter'
+
+const SHORTCUT_UNIQUE_INDEX = 'idx_vote_options_shortcut_unique'
+
+interface VoteRef {
+  eventId: string
+  voteId: string
+}
+
+/** Maps a lost race on the shortcut index to the same 409 as the pre-check. */
+function rethrowShortcutConflict(error: unknown): never {
+  if (isUniqueViolation(error, SHORTCUT_UNIQUE_INDEX)) {
+    throw apiError(409, 'duplicateAccessShortcut')
+  }
+  throw error
+}
+
+export async function createVoteOption(
+  event: H3Event,
+  { eventId, voteId }: VoteRef,
+  data: z.infer<typeof createOptionSchema>
+) {
+  const vote = await requireVoteInAdminScope(eventId, voteId)
+  if (vote.open) throw apiError(409, 'optionChangeWhileOpen')
+
+  const created = await db
+    .transaction(async (tx) => {
+      const existingOptions = await tx
+        .select({ id: voteOptions.id, order: voteOptions.order, shortcut: voteOptions.shortcut })
+        .from(voteOptions)
+        .where(and(eq(voteOptions.voteId, voteId), isNull(voteOptions.deletedAt)))
+
+      if (data.shortcut && existingOptions.some((option) => option.shortcut === data.shortcut)) {
+        throw apiError(409, 'duplicateAccessShortcut')
+      }
+
+      const nextOrder =
+        existingOptions.reduce((maxOrder, option) => Math.max(maxOrder, option.order), -1) + 1
+      const defaultColor = DEFAULT_OPTION_COLORS[nextOrder % DEFAULT_OPTION_COLORS.length]
+      const fallbackShortcut =
+        VOTE_SHORTCUTS.find(
+          (shortcut) => !existingOptions.some((option) => option.shortcut === shortcut)
+        ) ?? null
+
+      const [inserted] = await tx
+        .insert(voteOptions)
+        .values({
+          voteId,
+          label: data.label,
+          color: data.color ?? defaultColor,
+          shortcut: data.shortcut ?? fallbackShortcut,
+          order: nextOrder,
+          canWin: data.canWin ?? true,
+        })
+        .returning()
+
+      return inserted
+    })
+    .catch(rethrowShortcutConflict)
+
+  emitContentChanged({ type: 'content-changed', scope: 'options', eventId, voteId })
+  if (created) {
+    await writeAuditLog(event, {
+      action: 'option.create',
+      targetType: 'option',
+      targetId: created.id,
+      after: created,
+    })
+  }
+
+  return created
+}
+
+export async function updateVoteOption(
+  event: H3Event,
+  { eventId, voteId, optionId }: VoteRef & { optionId: string },
+  data: z.infer<typeof updateOptionSchema>
+) {
+  const vote = await requireVoteInAdminScope(eventId, voteId)
+  const existing = await requireOptionInAdminScope(eventId, voteId, optionId)
+
+  const isStructuralChange =
+    data.label !== undefined ||
+    data.color !== undefined ||
+    data.shortcut !== undefined ||
+    data.canWin !== undefined
+
+  if (vote.open && isStructuralChange) throw apiError(409, 'optionChangeWhileOpen')
+
+  if (data.shortcut) {
+    const [existingShortcut] = await db
+      .select({ id: voteOptions.id })
+      .from(voteOptions)
+      .where(
+        and(
+          eq(voteOptions.voteId, voteId),
+          eq(voteOptions.shortcut, data.shortcut),
+          isNull(voteOptions.deletedAt),
+          ne(voteOptions.id, optionId)
+        )
+      )
+      .limit(1)
+
+    if (existingShortcut) throw apiError(409, 'duplicateAccessShortcut')
+  }
+
+  const updateData = pickDefined(data, ['label', 'color', 'shortcut', 'canWin'])
+  if (Object.keys(updateData).length === 0) throw apiError(400, 'missingUpdateFields')
+
+  // The pre-check above runs outside any lock: a concurrent update can still
+  // take the shortcut first, and then the unique index rejects this one.
+  const [updated] = await db
+    .update(voteOptions)
+    .set(updateData)
+    .where(
+      and(
+        eq(voteOptions.id, optionId),
+        eq(voteOptions.voteId, voteId),
+        isNull(voteOptions.deletedAt)
+      )
+    )
+    .returning()
+    .catch(rethrowShortcutConflict)
+
+  if (!updated) throw apiError(404, 'optionNotFound')
+
+  if (isStructuralChange) emitVoteCountUpdate(voteId)
+  emitContentChanged({ type: 'content-changed', scope: 'options', eventId, voteId })
+
+  await writeAuditLog(event, {
+    action: 'option.update',
+    targetType: 'option',
+    targetId: optionId,
+    before: existing,
+    after: updated,
+  })
+
+  return updated
+}
+
+export async function reorderVoteOptions(
+  event: H3Event,
+  { eventId, voteId }: VoteRef,
+  { orderedIds, colorOverrides }: z.infer<typeof reorderOptionsSchema>
+) {
+  const vote = await requireVoteInAdminScope(eventId, voteId)
+  if (vote.open) throw apiError(409, 'optionChangeWhileOpen')
+
+  const { before, after } = await db.transaction(async (tx) => {
+    const existingOptions = await tx
+      .select({ id: voteOptions.id, order: voteOptions.order, color: voteOptions.color })
+      .from(voteOptions)
+      .where(and(eq(voteOptions.voteId, voteId), isNull(voteOptions.deletedAt)))
+      .orderBy(asc(voteOptions.order))
+
+    const existingIds = existingOptions.map((option) => option.id).sort()
+    const nextIds = [...orderedIds].sort()
+
+    const hasDuplicates = new Set(orderedIds).size !== orderedIds.length
+    const sameSet =
+      existingIds.length === nextIds.length &&
+      existingIds.every((id, index) => id === nextIds[index])
+
+    if (hasDuplicates || !sameSet) throw apiError(400, 'invalidOptionSet')
+
+    // Move current orders out of the constrained range first so the final
+    // reassignment cannot collide with the unique (vote_id, order) index.
+    await tx.execute(
+      sql`UPDATE vote_options
+          SET "order" = "order" + ${orderedIds.length},
+              shortcut = CASE
+                WHEN shortcut IS NULL THEN NULL
+                ELSE CONCAT('__tmp__', id)
+              END,
+              updated_at = now()
+          WHERE vote_id = ${voteId} AND deleted_at IS NULL`
+    )
+
+    const orderCases = orderedIds.map((id, idx) => sql`WHEN ${id} THEN ${sql.raw(String(idx))}`)
+    const shortcutCases = orderedIds.map((id, idx) => sql`WHEN ${id} THEN ${getVoteShortcut(idx)}`)
+    await tx.execute(
+      sql`UPDATE vote_options
+          SET "order"  = CASE id ${sql.join(orderCases, sql` `)} END,
+              shortcut = CASE id ${sql.join(shortcutCases, sql` `)} END,
+              updated_at = now()
+          WHERE vote_id = ${voteId} AND deleted_at IS NULL`
+    )
+
+    if (colorOverrides && Object.keys(colorOverrides).length > 0) {
+      const colorCases = Object.entries(colorOverrides).map(
+        ([id, color]) => sql`WHEN ${id} THEN ${color}`
+      )
+      await tx.execute(
+        sql`UPDATE vote_options
+            SET color = CASE id ${sql.join(colorCases, sql` `)} ELSE color END,
+                updated_at = now()
+            WHERE vote_id = ${voteId} AND deleted_at IS NULL`
+      )
+    }
+
+    const reordered = await tx
+      .select()
+      .from(voteOptions)
+      .where(and(eq(voteOptions.voteId, voteId), isNull(voteOptions.deletedAt)))
+      .orderBy(asc(voteOptions.order))
+
+    return { before: existingOptions, after: reordered }
+  })
+
+  emitVoteCountUpdate(voteId)
+  emitContentChanged({ type: 'content-changed', scope: 'options', eventId, voteId })
+
+  await writeAuditLog(event, {
+    action: 'option.reorder',
+    targetType: 'vote',
+    targetId: voteId,
+    before: before.map(({ id, order, color }) => ({ id, order, color })),
+    after: after.map(({ id, order, color }) => ({ id, order, color })),
+  })
+
+  return after
+}

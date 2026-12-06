@@ -1,42 +1,17 @@
 <script setup lang="ts">
 import { mergeOptionsByVersion } from '~~/shared/utils/optionVersions'
+import type {
+  AdminEventDto,
+  AdminPanelEvent,
+  AdminPanelVote,
+  AdminPanelVoteOption,
+  AdminVoteDto,
+  ApiResponse,
+} from '~~/shared/types/api'
 import { toEventDateInput } from '@/utils/eventDates'
+import { isNotFoundFetchError } from '@/utils/fetchErrors'
 
 definePageMeta({ layout: 'admin' })
-
-interface AdminEventVoteOption {
-  id: string
-  label: string
-  color: string | null
-  count: number
-  version?: number
-  shortcut: string | null
-  canWin: boolean
-}
-
-interface AdminEventVote {
-  id: string
-  slug: string
-  name: string
-  open: boolean
-  visible: boolean
-  startedAt: string | null
-  endedAt: string | null
-  minimumVotes: number | null
-  maxWinners: number | null
-  confettiEnabled: boolean
-  options: AdminEventVoteOption[]
-}
-
-interface AdminEventData {
-  id: string
-  slug: string
-  name: string
-  banner: string | null
-  startDate: string
-  endDate: string
-  votes: AdminEventVote[]
-}
 
 const { t } = useI18n()
 const toast = useToast()
@@ -47,33 +22,38 @@ const eventParam = route.params.id as string
 
 // The transform runs inside useFetch before `eventData` exists, so it reads the
 // last snapshot from here instead.
-let lastEventData: AdminEventData | undefined
+let lastEventData: AdminPanelEvent | undefined
 
-const { data: eventData, refresh } = await useFetch<{ data: AdminEventData }>(
-  `/api/admin/events/${eventParam}`,
-  {
-    transform: (response) => {
-      const previous = lastEventData
-      if (!previous || previous.id !== response.data.id) return response
-      return {
-        data: {
-          ...response.data,
-          votes: response.data.votes.map((vote) => ({
-            ...vote,
-            options: mergeOptionsByVersion(
-              previous.votes.find((entry) => entry.id === vote.id)?.options,
-              vote.options
-            ),
-          })),
-        },
-      }
-    },
-  }
-)
+const {
+  data: eventData,
+  error,
+  status,
+  refresh,
+} = await useFetch<ApiResponse<AdminPanelEvent>>(`/api/admin/events/${eventParam}`, {
+  transform: (response) => {
+    const previous = lastEventData
+    if (!previous || previous.id !== response.data.id) return response
+    return {
+      data: {
+        ...response.data,
+        votes: response.data.votes.map((vote) => ({
+          ...vote,
+          options: mergeOptionsByVersion(
+            previous.votes.find((entry) => entry.id === vote.id)?.options,
+            vote.options
+          ),
+        })),
+      },
+    }
+  },
+})
+// A failed refresh (an SSE-triggered one, say) must not blank the page and
+// unmount the vote panels with their counting history.
+useLastGoodData(eventData)
 watch(
   eventData,
   (value) => {
-    lastEventData = value?.data
+    if (value) lastEventData = value.data
   },
   { immediate: true, flush: 'sync' }
 )
@@ -102,15 +82,17 @@ async function expandAndScrollToOpenVote() {
   if (openVote) await expandAndScrollToVote(openVote.id)
 }
 
-if (!ev.value) {
-  throw createError({ statusCode: 404, statusMessage: t('errors.eventNotFound') })
+// Only a 404 means the event does not exist; any other failure gets an error
+// state with a retry.
+if (!ev.value && isNotFoundFetchError(error.value)) {
+  throw createError({ status: 404, data: { messageKey: 'errors.eventNotFound' } })
 }
 
 onMounted(() => {
   void expandAndScrollToOpenVote()
 })
 
-function syncEditForm(data: Pick<AdminEventData, 'name' | 'slug' | 'startDate' | 'endDate'>) {
+function syncEditForm(data: Pick<AdminPanelEvent, 'name' | 'slug' | 'startDate' | 'endDate'>) {
   editForm.value.name = data.name
   editForm.value.slug = data.slug
   editForm.value.startDate = toEventDateInput(data.startDate)
@@ -126,8 +108,9 @@ const editForm = ref({
   endDate: toEventDateInput(ev.value?.endDate),
 })
 
-watch(ev, (val) => {
-  if (val && !isFormDirty.value) {
+watch(ev, (val, previous) => {
+  // The first load after a failed one fills the still empty form.
+  if (val && (!previous || !isFormDirty.value)) {
     syncEditForm(val)
   }
 })
@@ -148,12 +131,13 @@ useEventListener('beforeunload', (e: BeforeUnloadEvent) => {
 
 async function updateEvent() {
   try {
-    const { data } = await $fetch<{
-      data: Pick<AdminEventData, 'id' | 'name' | 'slug' | 'banner' | 'startDate' | 'endDate'>
-    }>(`/api/admin/events/${eventId.value}`, {
-      method: 'PATCH',
-      body: editForm.value,
-    })
+    const { data } = await $fetch<ApiResponse<AdminEventDto>>(
+      `/api/admin/events/${eventId.value}`,
+      {
+        method: 'PATCH',
+        body: editForm.value,
+      }
+    )
 
     if (eventData.value?.data) {
       eventData.value = {
@@ -251,7 +235,7 @@ async function addVote() {
   if (!newVoteName.value.trim()) return
   isAddingVote.value = true
   try {
-    const { data } = await $fetch<{ data: AdminEventVote }>(
+    const { data } = await $fetch<ApiResponse<AdminVoteDto>>(
       `/api/admin/events/${eventId.value}/votes`,
       {
         method: 'POST',
@@ -295,7 +279,7 @@ async function deleteEvent() {
 
 // ─── Targeted patch helpers (avoid full refresh for non-structural changes) ───
 
-function patchVote(voteId: string, fields: Partial<AdminEventVote>) {
+function patchVote(voteId: string, fields: Partial<AdminPanelVote>) {
   if (!eventData.value?.data) return
   eventData.value = {
     data: {
@@ -305,7 +289,7 @@ function patchVote(voteId: string, fields: Partial<AdminEventVote>) {
   }
 }
 
-function patchOption(voteId: string, optionId: string, fields: Partial<AdminEventVoteOption>) {
+function patchOption(voteId: string, optionId: string, fields: Partial<AdminPanelVoteOption>) {
   if (!eventData.value?.data) return
   eventData.value = {
     data: {
@@ -355,7 +339,7 @@ const { isConnected: adminRealtimeConnected } = useSSEConnection({
       return
     }
     if (type === 'vote-count-update') {
-      const data = payload as { voteId?: string; options?: AdminEventVoteOption[] }
+      const data = payload as { voteId?: string; options?: AdminPanelVoteOption[] }
       const current = eventData.value?.data
       if (!data.voteId || !Array.isArray(data.options) || !current) return
       if (!current.votes.some((entry) => entry.id === data.voteId)) return
@@ -429,16 +413,18 @@ const adminRealtimeStatus = computed(() =>
           <img
             v-if="bannerPreview"
             :src="bannerPreview"
-            :alt="ev.name"
+            :alt="t('admin.bannerPreviewAlt', { name: ev.name })"
             class="size-full object-cover opacity-70"
           />
-          <NuxtImg
+          <!-- Plain img: banners are already 1400x400 WebP, and NuxtImg's SSR
+               onerror handler is blocked by the CSP. -->
+          <img
             v-else-if="ev.banner"
             :src="ev.banner"
-            :alt="ev.name"
+            :alt="t('admin.bannerPreviewAlt', { name: ev.name })"
             class="size-full object-cover"
-            width="700"
-            height="200"
+            width="1400"
+            height="400"
           />
           <div
             v-if="isUploadingBanner"
@@ -566,7 +552,11 @@ const adminRealtimeStatus = computed(() =>
       </div>
     </div>
 
-    <UModal v-model:open="showDeleteEventModal">
+    <UModal
+      v-model:open="showDeleteEventModal"
+      :title="t('admin.deleteEvent')"
+      :description="t('admin.deleteEventConfirm')"
+    >
       <template #content>
         <div class="p-6">
           <h3 class="text-lg font-semibold">{{ t('admin.deleteEvent') }}</h3>
@@ -583,4 +573,5 @@ const adminRealtimeStatus = computed(() =>
       </template>
     </UModal>
   </div>
+  <ErrorState v-else :retrying="status === 'pending'" @retry="refresh()" />
 </template>

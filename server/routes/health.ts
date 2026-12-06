@@ -1,5 +1,11 @@
-import { getRequestHeader } from 'h3'
-import { databasePool, getDatabasePoolStats } from '../db'
+import {
+  createError,
+  defineEventHandler,
+  getRequestHeader,
+  setResponseHeader,
+  setResponseStatus,
+} from 'h3'
+import { databasePool, getDatabasePoolStats } from '#db'
 
 // Below the Docker HEALTHCHECK timeout (5 s): the pool's own connection timeout
 // is much longer, so a plain query could hang past it.

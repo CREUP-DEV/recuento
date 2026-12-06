@@ -178,9 +178,10 @@ describe('generateEventSlug', () => {
   it('gives up after the attempt limit', async () => {
     const taken = ['asamblea', ...Array.from({ length: 200 }, (_, i) => `asamblea-${i + 2}`)]
     const fake = fakeExecutor(taken)
-    await expect(generateEventSlug('Asamblea', fake.executor)).rejects.toThrow(
-      'Could not generate a unique event slug'
-    )
+    await expect(generateEventSlug('Asamblea', fake.executor)).rejects.toMatchObject({
+      statusCode: 500,
+      data: { messageKey: 'slugGenerationFailed' },
+    })
     // 100 attempts: the base slug plus -2 .. -100, each one looked up.
     expect(fake.findFirst).toHaveBeenCalledTimes(100)
     expect(fake.candidates().at(-1)).toBe('asamblea-100')
@@ -242,9 +243,10 @@ describe('generateVoteSlug', () => {
   it('gives up after the attempt limit', async () => {
     const taken = ['x', ...Array.from({ length: 200 }, (_, i) => `x-${i + 2}`)]
     const fake = fakeExecutor(taken)
-    await expect(generateVoteSlug('x', 'evt_1', fake.executor)).rejects.toThrow(
-      'Could not generate a unique vote slug'
-    )
+    await expect(generateVoteSlug('x', 'evt_1', fake.executor)).rejects.toMatchObject({
+      statusCode: 500,
+      data: { messageKey: 'slugGenerationFailed' },
+    })
     expect(fake.findFirst).toHaveBeenCalledTimes(100)
     expect(fake.candidates().at(-1)).toBe('x-100')
   })

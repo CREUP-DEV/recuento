@@ -8,6 +8,7 @@ import {
   getOptionDisplayColor,
 } from '~~/shared/utils/votePresentation'
 import { calculateWinners } from '~~/shared/utils/winnerCalculation'
+import { getOptionButtonText } from '@/utils/initials'
 
 const { t } = useI18n()
 const localePath = useLocalePath()
@@ -655,7 +656,7 @@ async function copyResults() {
                 :title="option.label"
                 @click="incrementAndFlash(option.id)"
               >
-                <span aria-hidden="true">{{ option.shortcut ?? '?' }}</span>
+                <span aria-hidden="true">{{ getOptionButtonText(option) }}</span>
               </button>
 
               <div class="flex gap-2">
@@ -687,7 +688,11 @@ async function copyResults() {
       </Transition>
     </Teleport>
 
-    <UModal v-model:open="showResetConfirm">
+    <UModal
+      v-model:open="showResetConfirm"
+      :title="t('localVote.resetTitle')"
+      :description="t('localVote.resetDescription')"
+    >
       <template #content>
         <div class="p-6">
           <h3 class="text-lg font-semibold">{{ t('localVote.resetTitle') }}</h3>
@@ -712,7 +717,12 @@ async function copyResults() {
       </template>
     </UModal>
 
-    <UModal :open="pendingDeleteOptionId !== null" @update:open="pendingDeleteOptionId = null">
+    <UModal
+      :open="pendingDeleteOptionId !== null"
+      :title="t('localVote.deleteOption')"
+      :description="t('localVote.deleteOptionMessage', { name: pendingDeleteOption?.label ?? '' })"
+      @update:open="pendingDeleteOptionId = null"
+    >
       <template #content>
         <div class="p-6">
           <h3 class="text-lg font-semibold">{{ t('localVote.deleteOption') }}</h3>
@@ -732,7 +742,11 @@ async function copyResults() {
     </UModal>
 
     <!-- Clear confirm modal -->
-    <UModal v-model:open="showClearConfirm">
+    <UModal
+      v-model:open="showClearConfirm"
+      :title="t('localVote.clearTitle')"
+      :description="t('localVote.clearDescription')"
+    >
       <template #content>
         <div class="p-6">
           <h3 class="text-lg font-semibold">{{ t('localVote.clearTitle') }}</h3>
