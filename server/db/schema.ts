@@ -169,24 +169,6 @@ export const auditLog = pgTable(
   ]
 )
 
-// Unused since the +1/-1 request deduplication was removed. Drop it in a later
-// release, never in the same one: a rolled-back image still writes to it, and
-// rollbacks never revert migrations.
-export const idempotencyKeys = pgTable(
-  'idempotency_keys',
-  {
-    id: text('id').primaryKey().$defaultFn(cuid),
-    scope: text('scope').notNull(),
-    key: text('key').notNull(),
-    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).defaultNow().notNull(),
-    expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'date' }).notNull(),
-  },
-  (table) => [
-    uniqueIndex('idx_idempotency_keys_scope_key_unique').on(table.scope, table.key),
-    index('idx_idempotency_keys_expires_at').on(table.expiresAt),
-  ]
-)
-
 // ─── Better Auth Tables ──────────────────────────────────────────────────────
 
 export const users = pgTable('users', {

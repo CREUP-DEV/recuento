@@ -50,6 +50,13 @@
       "when": 1796505533827,
       "tag": "0006_brief_photon",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796569179073,
+      "tag": "0007_warm_rocket_raccoon",
+      "breakpoints": true
     }
   ]
 }
