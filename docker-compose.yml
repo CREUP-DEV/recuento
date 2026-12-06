@@ -3,7 +3,8 @@ services:
     image: postgres:18-alpine
     container_name: recuento-postgres
     restart: no
-    command: ["postgres", "-c", "timezone=${TZ:-Europe/Madrid}", "-c", "log_timezone=${TZ:-Europe/Madrid}"]
+    command:
+      ["postgres", "-c", "timezone=${TZ:-Europe/Madrid}", "-c", "log_timezone=${TZ:-Europe/Madrid}"]
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}

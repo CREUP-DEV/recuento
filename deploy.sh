@@ -8,6 +8,10 @@ Usage:
   bash ./deploy.sh --rollback         Go back to the image that ran before the last deploy.
   bash ./deploy.sh --rollback <tag>   Go back to a given tag (or full image reference).
 
+Before building, a deploy runs `pnpm verify` (lint, formatting, typecheck,
+tests) on the working tree the image is built from; DEPLOY_SKIP_VERIFY=1 skips
+it in an emergency.
+
 A rollback never reverts database migrations: an older image only works if the
 migrations applied since are backwards compatible. A deploy that migrates dumps
 the database first and stops if the dump fails, unless DEPLOY_DB_BACKUP=false or
@@ -46,6 +50,35 @@ load_env_file() {
     # shellcheck disable=SC1090
     . "$env_file"
     set +a
+  fi
+}
+
+# The image is built from the working tree, so that tree is what must pass
+# lint, formatting, the typechecks and the tests. DEPLOY_SKIP_VERIFY=1 skips it
+# (an emergency fix when a check itself is broken).
+run_verify() {
+  case "${DEPLOY_SKIP_VERIFY:-}" in
+    1 | true)
+      log "Skip verify (DEPLOY_SKIP_VERIFY=$DEPLOY_SKIP_VERIFY)"
+      return
+      ;;
+  esac
+
+  log "Verify: lint, format, typecheck, tests"
+  # No pnpm.cmd fallback under WSL (unlike ssh.exe and node.exe): bash cannot run
+  # a .cmd shim, and a Windows pnpm installed with npm or corepack also leaves
+  # an sh shim named pnpm next to it.
+  if ! command -v pnpm >/dev/null 2>&1; then
+    printf 'ERROR: pnpm is not available locally. Install it, or set DEPLOY_SKIP_VERIFY=1 to deploy without the checks.\n' >&2
+    exit 1
+  fi
+  if [ ! -d node_modules ]; then
+    printf 'ERROR: node_modules is missing. Run pnpm install first.\n' >&2
+    exit 1
+  fi
+  if ! pnpm verify </dev/null; then
+    printf 'ERROR: verify failed. Fix it, or set DEPLOY_SKIP_VERIFY=1 to deploy anyway.\n' >&2
+    exit 1
   fi
 }
 
@@ -590,6 +623,7 @@ if [ "$DEPLOY_MODE" = "rollback" ]; then
   fi
   log "Roll back on the VPS to ${ROLLBACK_TARGET:-the previous image}"
 else
+  run_verify
   check_open_vote "$BUILD_SITE_URL"
 
   if [ "$GHCR_LOGIN" = "true" ]; then

@@ -4,10 +4,10 @@ import { assertSameOriginAdminMutationRequest } from '../utils/adminRequestProte
 
 const ADMIN_API_PREFIX = '/api/admin'
 
-// Mounted without a route (see nuxt.config.ts): a route makes h3 strip the
-// prefix from event.path, and an error thrown here would then not be
-// recognised as an /api/ error and get an HTML error page instead of JSON.
-// Matching here also keeps paths such as /api/administrators out.
+// Mounted without a route (see nuxt.config.ts). Any route makes the check fail
+// open: '/api/admin/**' never matches (h3 prefix-matches it literally), and
+// '/api/admin' makes h3 strip the prefix from event.path, so the path check
+// below never matches either. Matching here also keeps /api/administrators out.
 function isAdminApiPath(path: string) {
   const pathname = path.split('?')[0] ?? ''
   return pathname === ADMIN_API_PREFIX || pathname.startsWith(`${ADMIN_API_PREFIX}/`)

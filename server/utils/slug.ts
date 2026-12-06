@@ -4,6 +4,9 @@ import { events, votes } from '../db/schema'
 
 type SlugExecutor = Pick<typeof db, 'execute' | 'query'>
 
+// Lookups per slug: the base slug, then -2 .. -100.
+const MAX_SLUG_ATTEMPTS = 100
+
 const RESERVED_EVENT_SLUGS = new Set([
   'admin',
   'api',
@@ -20,25 +23,27 @@ export function isReservedEventSlug(slug: string): boolean {
 }
 
 export function slugify(value: string): string {
-  return value
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9\s-]/g, '')
-    .replace(/\s+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '')
-    .slice(0, 80)
+  return (
+    value
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9\s-]/g, '')
+      .replace(/\s+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 80)
+      // The cut can land right after a hyphen.
+      .replace(/-$/, '')
+  )
 }
 
 export async function generateEventSlug(name: string, executor: SlugExecutor, excludeId?: string) {
   const baseSlug = slugify(name) || 'event'
   await executor.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`event:${baseSlug}`}))`)
 
-  let candidate = baseSlug
-  let suffix = 2
-
-  while (suffix < 100) {
+  for (let attempt = 1; attempt <= MAX_SLUG_ATTEMPTS; attempt++) {
+    const candidate = attempt === 1 ? baseSlug : `${baseSlug}-${attempt}`
     const existing = await executor.query.events.findFirst({
       where: excludeId
         ? and(
@@ -50,9 +55,6 @@ export async function generateEventSlug(name: string, executor: SlugExecutor, ex
     })
 
     if (!existing && !isReservedEventSlug(candidate)) return candidate
-
-    candidate = `${baseSlug}-${suffix}`
-    suffix++
   }
 
   throw new Error('Could not generate a unique event slug')
@@ -69,10 +71,8 @@ export async function generateVoteSlug(
     sql`SELECT pg_advisory_xact_lock(hashtext(${`vote:${eventId}:${baseSlug}`}))`
   )
 
-  let candidate = baseSlug
-  let suffix = 2
-
-  while (suffix < 100) {
+  for (let attempt = 1; attempt <= MAX_SLUG_ATTEMPTS; attempt++) {
+    const candidate = attempt === 1 ? baseSlug : `${baseSlug}-${attempt}`
     const existing = await executor.query.votes.findFirst({
       where: excludeId
         ? and(
@@ -89,9 +89,6 @@ export async function generateVoteSlug(
     })
 
     if (!existing) return candidate
-
-    candidate = `${baseSlug}-${suffix}`
-    suffix++
   }
 
   throw new Error('Could not generate a unique vote slug')

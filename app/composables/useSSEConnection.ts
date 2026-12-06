@@ -1,3 +1,5 @@
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+
 export type SSENamedEvent =
   | 'vote-count-update'
   | 'vote-status-change'

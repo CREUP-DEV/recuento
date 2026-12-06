@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { mergeOptionsByVersion } from '~~/shared/utils/optionVersions'
+import { toEventDateInput } from '@/utils/eventDates'
+
 definePageMeta({ layout: 'admin' })
 
 interface AdminEventVoteOption {
@@ -41,23 +44,6 @@ const { getApiErrorDescription } = useApiErrorMessage()
 const route = useRoute()
 const localePath = useLocalePath()
 const eventParam = route.params.id as string
-
-// Option versions only grow, so a snapshot (a reload or an SSE update) that
-// arrives after a newer one must not move a count back: keep the newer count.
-function mergeOptionsByVersion<T extends { id: string; count: number; version?: number }>(
-  previous: readonly T[] | undefined,
-  next: T[]
-): T[] {
-  const known = new Map((previous ?? []).map((option) => [option.id, option]))
-  return next.map((option) => {
-    // No version: the server does not version counts (an image rollback).
-    if (typeof option.version !== 'number') return option
-    const current = known.get(option.id)
-    return current && (current.version ?? -1) > option.version
-      ? { ...option, count: current.count, version: current.version }
-      : option
-  })
-}
 
 // The transform runs inside useFetch before `eventData` exists, so it reads the
 // last snapshot from here instead.
@@ -124,15 +110,11 @@ onMounted(() => {
   void expandAndScrollToOpenVote()
 })
 
-function toDateInput(ts: string | null | undefined): string {
-  return ts ? new Date(ts).toISOString().slice(0, 10) : ''
-}
-
 function syncEditForm(data: Pick<AdminEventData, 'name' | 'slug' | 'startDate' | 'endDate'>) {
   editForm.value.name = data.name
   editForm.value.slug = data.slug
-  editForm.value.startDate = toDateInput(data.startDate)
-  editForm.value.endDate = toDateInput(data.endDate)
+  editForm.value.startDate = toEventDateInput(data.startDate)
+  editForm.value.endDate = toEventDateInput(data.endDate)
 }
 
 // ─── Event editing ────────────────────────────────────────────────────────────
@@ -140,8 +122,8 @@ function syncEditForm(data: Pick<AdminEventData, 'name' | 'slug' | 'startDate' |
 const editForm = ref({
   name: ev.value?.name ?? '',
   slug: ev.value?.slug ?? '',
-  startDate: toDateInput(ev.value?.startDate),
-  endDate: toDateInput(ev.value?.endDate),
+  startDate: toEventDateInput(ev.value?.startDate),
+  endDate: toEventDateInput(ev.value?.endDate),
 })
 
 watch(ev, (val) => {
@@ -155,8 +137,8 @@ const isFormDirty = computed(() => {
   return (
     editForm.value.name !== ev.value.name ||
     editForm.value.slug !== ev.value.slug ||
-    editForm.value.startDate !== toDateInput(ev.value.startDate) ||
-    editForm.value.endDate !== toDateInput(ev.value.endDate)
+    editForm.value.startDate !== toEventDateInput(ev.value.startDate) ||
+    editForm.value.endDate !== toEventDateInput(ev.value.endDate)
   )
 })
 

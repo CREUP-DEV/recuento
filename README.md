@@ -38,7 +38,7 @@ pnpm dev
 
 Requisitos:
 
-- Node.js compatible con Nuxt 4
+- Node.js 24 o superior
 - `pnpm`
 - Docker y Docker Compose
 
@@ -62,13 +62,13 @@ Mínimas:
 
 Opcionales:
 
-| Variable                   | Descripción                        | Default         |
-| -------------------------- | ---------------------------------- | --------------- |
-| `TZ`                       | Zona horaria                       | `Europe/Madrid` |
-| `DATABASE_MAX_CONNECTIONS` | Máximo de conexiones al pool de BD | `10`            |
-| `NUXT_UMAMI_HOST`          | Host de Umami para analítica       | —               |
-| `NUXT_UMAMI_ID`            | ID del sitio en Umami              | —               |
-| `NUXT_UMAMI_TAG`           | Nombre del data attribute de Umami | —               |
+| Variable                   | Descripción                         | Default         |
+| -------------------------- | ----------------------------------- | --------------- |
+| `TZ`                       | Zona horaria                        | `Europe/Madrid` |
+| `DATABASE_MAX_CONNECTIONS` | Máximo de conexiones al pool de BD  | `10`            |
+| `NUXT_UMAMI_HOST`          | Host de Umami para analítica        | —               |
+| `NUXT_UMAMI_ID`            | ID del sitio en Umami               | —               |
+| `NUXT_UMAMI_TAG`           | Nombre del data attribute de Umami  | —               |
 | `NUXT_CSP_REPORT_URI`      | Endpoint opcional para reportes CSP | —               |
 
 Variables útiles en local:
@@ -83,16 +83,19 @@ Variables útiles en local:
 
 ## Scripts útiles
 
-| Script             | Descripción                                 |
-| ------------------ | ------------------------------------------- |
-| `pnpm dev`         | Servidor de desarrollo                      |
-| `pnpm build`       | Construir para producción                   |
-| `pnpm preview`     | Previsualizar build                         |
-| `pnpm lint:fix`    | Lint + fix automático                       |
-| `pnpm typecheck`   | Verificación de tipos                       |
-| `pnpm db:generate` | Genera migración tras cambios en el esquema |
-| `pnpm db:migrate`  | Aplica migraciones pendientes               |
-| `pnpm db:studio`   | Abre Drizzle Studio                         |
+| Script             | Descripción                                                                                                  |
+| ------------------ | ------------------------------------------------------------------------------------------------------------ |
+| `pnpm dev`         | Servidor de desarrollo                                                                                       |
+| `pnpm build`       | Construir para producción                                                                                    |
+| `pnpm preview`     | Previsualizar build                                                                                          |
+| `pnpm lint:fix`    | Lint + fix automático                                                                                        |
+| `pnpm format`      | Formatea con Prettier                                                                                        |
+| `pnpm typecheck`   | Verificación de tipos                                                                                        |
+| `pnpm test`        | Tests (Vitest); `pnpm test:watch` en vivo                                                                    |
+| `pnpm verify`      | Lint, formato, tipos (app, scripts y tests) y tests sin modificar nada; no construye. Lo ejecuta `deploy.sh` |
+| `pnpm db:generate` | Genera migración tras cambios en el esquema                                                                  |
+| `pnpm db:migrate`  | Aplica migraciones pendientes                                                                                |
+| `pnpm db:studio`   | Abre Drizzle Studio                                                                                          |
 
 ## Despliegue en producción
 

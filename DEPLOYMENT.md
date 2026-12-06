@@ -16,6 +16,8 @@ Local:
 - `git`
 - `ssh`
 - acceso a GHCR
+- Node.js 24 o superior, que también usa la comprobación de votación abierta
+- `pnpm` (la versión de `packageManager`) con las dependencias instaladas (`pnpm install`): `deploy.sh` ejecuta `pnpm verify` antes del build (`DEPLOY_SKIP_VERIFY=1` se lo salta)
 
 VPS:
 
@@ -66,6 +68,9 @@ DEPLOY_DB_BACKUP_RETENTION=10
 
 # Solo para desplegar a sabiendas con una votación abierta
 # DEPLOY_ALLOW_OPEN_VOTE=true
+
+# Solo en una emergencia: despliega sin pasar `pnpm verify`
+# DEPLOY_SKIP_VERIFY=1
 ```
 
 Importante:
@@ -176,17 +181,18 @@ bash ./deploy.sh
 
 El script:
 
-1. comprueba en `NUXT_DEPLOY_SITE_URL/api/votes/active` (o `NUXT_SITE_URL` si la primera no está definida) que no haya una votación abierta (ver más abajo)
-2. construye la imagen en local
-3. publica la imagen en GHCR usando la sesión actual de Docker o un login explícito si `GHCR_LOGIN=true`
-4. vuelve a comprobar que no haya una votación abierta, porque el build tarda minutos
-5. conecta por SSH
-6. hace `docker compose pull` solo del servicio app
-7. si las migraciones están activadas: vuelca la base de datos (`DEPLOY_DB_BACKUP`) y después migra; si el volcado falla o sale vacío, no migra ni despliega
-8. apunta en `.recuento-previous-image` la imagen que estaba en marcha, fijada por su digest del registro (`…/recuento@sha256:…`) para que una etiqueta movida, como `:latest`, no apunte a la build nueva. Solo si estaba `healthy` (o no tiene healthcheck); si no, conserva el destino de rollback anterior, para que arreglar un despliegue fallido sin volver atrás no convierta la imagen rota en el destino
-9. recrea solo el servicio app y espera a que esté `healthy`
-10. recarga NGINX si `COMPOSE_NGINX_SERVICE` existe en el Compose
-11. borra imágenes antiguas de `IMAGE_NAME` en el VPS, conservando `DEPLOY_IMAGE_RETENTION`
+1. ejecuta `pnpm verify` (lint, formato, tipos y tests) sobre el árbol de trabajo con el que se construye la imagen; si falla, no despliega (`DEPLOY_SKIP_VERIFY=1` se lo salta)
+2. comprueba en `NUXT_DEPLOY_SITE_URL/api/votes/active` (o `NUXT_SITE_URL` si la primera no está definida) que no haya una votación abierta (ver más abajo)
+3. construye la imagen en local
+4. publica la imagen en GHCR usando la sesión actual de Docker o un login explícito si `GHCR_LOGIN=true`
+5. vuelve a comprobar que no haya una votación abierta, porque el build tarda minutos
+6. conecta por SSH
+7. hace `docker compose pull` solo del servicio app
+8. si las migraciones están activadas: vuelca la base de datos (`DEPLOY_DB_BACKUP`) y después migra; si el volcado falla o sale vacío, no migra ni despliega
+9. apunta en `.recuento-previous-image` la imagen que estaba en marcha, fijada por su digest del registro (`…/recuento@sha256:…`) para que una etiqueta movida, como `:latest`, no apunte a la build nueva. Solo si estaba `healthy` (o no tiene healthcheck); si no, conserva el destino de rollback anterior, para que arreglar un despliegue fallido sin volver atrás no convierta la imagen rota en el destino
+10. recrea solo el servicio app y espera a que esté `healthy`
+11. recarga NGINX si `COMPOSE_NGINX_SERVICE` existe en el Compose
+12. borra imágenes antiguas de `IMAGE_NAME` en el VPS, conservando `DEPLOY_IMAGE_RETENTION`
 
 ### Votación abierta
 

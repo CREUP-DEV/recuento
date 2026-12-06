@@ -27,6 +27,7 @@ Current admin scope: events (name, dates, banner, visibility), votes (open/close
 - **Real-time:** Server-Sent Events (SSE) via in-process EventEmitter, relayed through PostgreSQL LISTEN/NOTIFY
 - **Icons:** `@iconify-json/tabler` (default), `@iconify-json/circle-flags`, `@iconify-json/lucide`
 - **Analytics:** `nuxt-umami`
+- **Tests:** Vitest (plain, no Nuxt runtime) with happy-dom for DOM tests
 
 ---
 
@@ -35,6 +36,7 @@ Current admin scope: events (name, dates, banner, visibility), votes (open/close
 ```
 app/
   components/       Vue components (AppHeader, EventCard, VoteChart, etc.)
+  utils/            Client helpers (initials, voteKeyboard, localVoteState, eventDates); auto-imported, so export names must be distinctive
   composables/      Shared Vue composables (useAuth, useVoteStream, useCountUp, etc.)
   pages/            Route pages (public: events/, votes/; admin: admin/)
   layouts/          default.vue + admin.vue
@@ -46,11 +48,13 @@ server/
   utils/            All server helpers (auth, logger, sseManager, adminAccess, etc.)
   db/               schema.ts, index.ts (Drizzle client)
 shared/
-  utils/            config.ts
-  constants/        locales.ts, adminRoutes.ts
+  utils/            config.ts, winnerCalculation.ts, votePresentation.ts, optionVersions.ts (mergeOptionsByVersion)
+  constants/        locales.ts, adminRoutes.ts, apiErrors.ts (API_ERROR_KEYS), voteOptions.ts
 i18n/locales/       es.json, en.json
 drizzle/            Migrations
 ops/                migrate.mjs, start.mjs
+scripts/            verify.mjs (the pre-deploy gate)
+tests/              Vitest suites (tests/app, tests/server, tests/shared) and helpers/h3.ts
 deploy/             Deployment templates (NGINX)
 docker-compose.production.example.yml
 ```
@@ -83,7 +87,7 @@ docker-compose.production.example.yml
 
 ### Admin Auth
 
-- `/api/admin/**` protected globally by `server/handlers/admin-auth.ts`, registered in `nuxt.config.ts` `serverHandlers` as `middleware: true` without a route; it matches `/api/admin` and `/api/admin/*` itself. Never give it `route: '/api/admin/**'`: Nitro mounts it with `h3App.use(route)`, which prefix-matches literally, so the middleware would silently never run. A plain prefix route would work but strips the prefix from `event.path`, so its errors would render as HTML instead of JSON.
+- `/api/admin/**` protected globally by `server/handlers/admin-auth.ts`, registered in `nuxt.config.ts` `serverHandlers` as `middleware: true` without a route; it matches `/api/admin` and `/api/admin/*` itself. Never give it `route: '/api/admin/**'`: Nitro mounts it with `h3App.use(route)`, which prefix-matches literally, so the middleware would silently never run. A plain prefix route such as `/api/admin` fails open too: h3 strips the prefix from `event.path`, so the path check never matches and every request goes through unchecked (`tests/server/adminAuthMiddleware.test.ts` covers both).
 - The middleware also enforces the same-origin check for unsafe methods (`server/utils/adminRequestProtection.ts`). Behind NGINX it depends on `Host` and `X-Forwarded-Proto` being forwarded.
 - `requireAuth(event)` returns the verified session inside handlers.
 - Session cached on `event.context.adminSession`.
@@ -186,7 +190,7 @@ Never redirect from a modal form. Use `refresh()` instead.
 - +1/-1 buttons per option with immediate DB update and SSE broadcast.
 - Every count change bumps `vote_options.version`, which increment, decrement and set-count return and SSE `vote-count-update` carries. `useOptimisticCounts` (used by `AdminVotePanel`) keeps the highest-version count per option, so a late response or an older snapshot never moves a count back. While an option has requests in flight its number is frozen at the burst's start plus its clicks; once they settle, the newest confirmed count replaces it. This matters for hidden votes, which get no SSE count updates. A failed request rolls back only its own click and history entry and reloads the event; requests that settle after the vote was closed or reopened touch nothing.
 - Counts change only through increment, decrement and set-count, which require an open vote. Their `EXISTS` check takes `FOR SHARE OF votes`, so closing a vote waits for counts in flight and a count that starts after the close stores nothing.
-- The admin event page merges every snapshot (reload or SSE) by option version, so one that arrives late never moves a count back. Undo waits for the click it undoes and sends nothing if that click was not stored. Count requests time out after 10 s. The option PATCH never accepts `count`.
+- The admin event page merges every snapshot (reload or SSE) by option version (`mergeOptionsByVersion` in `shared/utils/optionVersions.ts`), so one that arrives late never moves a count back. Undo waits for the click it undoes and sends nothing if that click was not stored, or if a set-count on that option or an open/close happened meanwhile. That history and its undo gate live in `useCountHistory` (tested); `AdminVotePanel` keeps the requests, toasts and `useOptimisticCounts`. Count requests time out after 10 s. The option PATCH never accepts `count`.
 - Keyboard shortcuts: assign keys per option via the `shortcut` field. `useVoteKeyboard` ignores auto-repeat (`e.repeat`), IME composition, form fields, `contenteditable` and anything inside a dialog, menu or listbox.
 - Set final count via direct input.
 
@@ -235,6 +239,16 @@ Validate at the HTTP boundary (request body, query, params). Trust internal serv
 
 ---
 
+## Testing
+
+- `pnpm test` runs Vitest; `pnpm verify` runs `nuxt prepare`, lint (no `--fix`), `prettier --check`, `nuxt typecheck`, `tsc -p tsconfig.scripts.json` (root configs except `nuxt.config.ts` and `i18n.config.ts`, `ops/`, `scripts/`, `tests/`) and the tests, and stops at the first failure. `deploy.sh` runs it before building; `DEPLOY_SKIP_VERIFY=1` skips it.
+- Tests live in `tests/` (never next to the code: Nuxt and Nitro scan `app/` and `server/` for auto-imports and routes) and import modules directly, with no Nuxt runtime. Code under test must import what it uses (`h3`, `vue`, `drizzle-orm`); when logic sits behind auto-imports (a composable, a route handler), extract it into a pure module and test that.
+- Mock `server/db` with `vi.mock`: tests never need PostgreSQL. Route handlers and migrations against a real database have no automated suite yet: check them by hand against a throwaway PostgreSQL before risky changes.
+- `tests/helpers/h3.ts` runs handlers and middleware on a real h3 app whose error JSON matches Nitro production.
+- A bug fix comes with a test that fails without it.
+
+---
+
 ## Commit Guidelines
 
 Follow Conventional Commits:
@@ -254,5 +268,5 @@ refactor: extract vote chart component
 - Admin auth relies on global middleware path.
 - Skeleton loaders and error states present for async sections.
 - Accessibility verified (semantic HTML, keyboard nav, `alt` text).
-- Lint passes (`pnpm lint:fix`).
+- `pnpm verify` passes (lint, format, typechecks, tests); new logic has tests.
 - If DB schema changed: migration generated and applied.

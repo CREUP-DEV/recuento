@@ -1,0 +1,39 @@
+{
+  // Typechecks what `nuxt typecheck` does not cover: drizzle.config.ts,
+  // eslint.config.mjs, vitest.config.ts, ops/, scripts/ and the Vitest suites.
+  // i18n.config.ts is left out: it relies on the auto-imported defineI18nConfig.
+  "compilerOptions": {
+    "strict": true,
+    "noEmit": true,
+    "target": "es2023",
+    "lib": ["es2023", "dom", "dom.iterable"],
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "resolveJsonModule": true,
+    "allowJs": true,
+    "checkJs": true,
+    "skipLibCheck": true,
+    "types": ["node"],
+    "paths": {
+      "~~/*": ["./*"],
+      "@@/*": ["./*"],
+      "~/*": ["./app/*"],
+      "@/*": ["./app/*"],
+      "#db": ["./server/db/index.ts"],
+      "#db/*": ["./server/db/*"],
+      "#server-utils": ["./server/utils/index.ts"],
+      "#server-utils/*": ["./server/utils/*"],
+      "#validation": ["./server/validation/index.ts"],
+      "#validation/*": ["./server/validation/*"],
+      "#shared/*": ["./shared/*"]
+    }
+  },
+  "include": [
+    "drizzle.config.ts",
+    "eslint.config.mjs",
+    "vitest.config.ts",
+    "ops/**/*.mjs",
+    "scripts/**/*.mjs",
+    "tests/**/*.ts"
+  ]
+}

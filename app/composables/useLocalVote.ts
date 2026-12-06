@@ -1,85 +1,22 @@
 import { useLocalStorage } from '@vueuse/core'
+import {
+  createLocalVoteDefaultState,
+  createLocalVoteStateSerializer,
+  parseLocalVoteState,
+  reassignLocalVoteShortcuts,
+  type LocalVoteOption,
+  type LocalVoteState,
+} from '@/utils/localVoteState'
 import { DEFAULT_OPTION_COLORS, getVoteShortcut } from '~~/shared/constants/voteOptions'
-
-export interface LocalVoteOption {
-  id: string
-  label: string
-  color: string | null
-  count: number
-  shortcut: string | null
-  canWin: boolean
-}
-
-export interface LocalVoteState {
-  version: number
-  name: string
-  open: boolean
-  options: LocalVoteOption[]
-  history: string[]
-  redoHistory: string[]
-  minimumVotes: number | null
-  maxWinners: number | null
-}
-
-const LOCAL_VOTE_STATE_VERSION = 2
-
-function createDefaultState(name: string): LocalVoteState {
-  return {
-    version: LOCAL_VOTE_STATE_VERSION,
-    name,
-    open: false,
-    options: [],
-    history: [],
-    redoHistory: [],
-    minimumVotes: null,
-    maxWinners: null,
-  }
-}
-
-const LEGACY_DEFAULT_NAMES = new Set(['Votación local', 'Votación temporal', 'Temporary vote'])
 
 function makeDefaultState(): LocalVoteState {
   const { t } = useI18n()
 
-  return createDefaultState(t('localVote.title'))
+  return createLocalVoteDefaultState(t('localVote.title'))
 }
 
 function makeId() {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
-}
-
-function reassignShortcuts(options: LocalVoteOption[]) {
-  options.forEach((o, i) => {
-    o.shortcut = getVoteShortcut(i)
-  })
-}
-
-function normalizeState(
-  value: Partial<LocalVoteState> | null | undefined,
-  defaultState: LocalVoteState
-): LocalVoteState {
-  const options = Array.isArray(value?.options)
-    ? value.options.map((o) => ({ ...o, canWin: typeof o.canWin === 'boolean' ? o.canWin : true }))
-    : []
-  reassignShortcuts(options)
-  const optionIds = new Set(options.map((option) => option.id))
-  const history = Array.isArray(value?.history)
-    ? value.history.filter((optionId): optionId is string => optionIds.has(optionId))
-    : []
-  const redoHistory = Array.isArray(value?.redoHistory)
-    ? value.redoHistory.filter((optionId): optionId is string => optionIds.has(optionId))
-    : []
-
-  return {
-    version: LOCAL_VOTE_STATE_VERSION,
-    name: value?.name && !LEGACY_DEFAULT_NAMES.has(value.name) ? value.name : defaultState.name,
-    open: typeof value?.open === 'boolean' ? value.open : defaultState.open,
-    options,
-    history,
-    redoHistory,
-    minimumVotes: typeof value?.minimumVotes === 'number' ? value.minimumVotes : null,
-    maxWinners: typeof value?.maxWinners === 'number' ? value.maxWinners : null,
-  }
 }
 
 function removeLastHistoryEntry(history: string[], optionId: string) {
@@ -96,10 +33,16 @@ function removeLastHistoryEntry(history: string[], optionId: string) {
 
 export function useLocalVote() {
   const defaultState = makeDefaultState()
-  const state = useLocalStorage<LocalVoteState>('recuento-local-vote', () => ({
-    ...defaultState,
-  }))
-  state.value = normalizeState(state.value, defaultState)
+  // The serializer validates every stored value it reads, including the ones
+  // other tabs write; invalid JSON or a corrupt state falls back to defaults.
+  const state = useLocalStorage<LocalVoteState>(
+    'recuento-local-vote',
+    () => ({
+      ...defaultState,
+    }),
+    { serializer: createLocalVoteStateSerializer(defaultState.name) }
+  )
+  state.value = parseLocalVoteState(state.value, defaultState.name)
 
   const totalVotes = computed(() => state.value.options.reduce((s, o) => s + o.count, 0))
   const canUndo = computed(() => state.value.history.length > 0)
@@ -122,7 +65,7 @@ export function useLocalVote() {
     state.value.options = state.value.options.filter((o) => o.id !== id)
     state.value.history = state.value.history.filter((optionId) => optionId !== id)
     state.value.redoHistory = state.value.redoHistory.filter((optionId) => optionId !== id)
-    reassignShortcuts(state.value.options)
+    reassignLocalVoteShortcuts(state.value.options)
   }
 
   function incrementOption(id: string) {
@@ -190,7 +133,7 @@ export function useLocalVote() {
     state.value.options = newOrder
     state.value.history = []
     state.value.redoHistory = []
-    reassignShortcuts(state.value.options)
+    reassignLocalVoteShortcuts(state.value.options)
   }
 
   function undoLastVote() {

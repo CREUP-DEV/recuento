@@ -12,6 +12,12 @@ import {
   getOptionDisplayColor,
 } from '~~/shared/utils/votePresentation'
 import { calculateWinners } from '~~/shared/utils/winnerCalculation'
+import {
+  COUNT_CHANGE_SKIPPED,
+  type CountOutcome,
+  type CountUndoGate,
+  useCountHistory,
+} from '@/composables/useCountHistory'
 
 interface VoteOption {
   id: string
@@ -65,56 +71,17 @@ const { launchConfetti } = useConfetti()
 // responses are what bring the panel in line with the database.
 
 type CountAction = 'increment' | 'decrement' | 'set-count'
-// 'skipped': the request was never sent because the click it compensates for
-// was not stored, or a later set-count or open/close made it obsolete (see
-// sendCountChange's `after`). 'unknown': no HTTP response (timeout, dropped
-// connection), so the server may still have stored it.
-type CountOutcome = 'ok' | 'failed' | 'unknown' | 'stale' | 'skipped'
-
-// One stored (or in-flight) click. History entries are compared by identity,
-// never by option id, and `settled` lets an undo wait for its click.
-interface HistoryEntry {
-  optionId: string
-  settled: Promise<CountOutcome>
-}
 
 const counts = useOptimisticCounts(() => props.vote.options)
-const voteHistory = ref<HistoryEntry[]>([])
-const redoHistory = ref<HistoryEntry[]>([])
-// Bumped whenever a new action invalidates the redo stack, so a redo that
-// fails later does not bring its entry back.
-let redoEpoch = 0
-
-function clearRedoHistory() {
-  redoEpoch++
-  redoHistory.value = []
-}
-
-function clearHistory() {
-  voteHistory.value = []
-  clearRedoHistory()
-}
-
-// An undo waits for its click before it is sent. By then a set-count on the
-// same option or an open/close of the vote may have happened, and a decrement
-// landing after it would change the count the operator set or the closed
-// result: the undo is dropped instead.
-let roundEpoch = 0
-const setCountEpochs = new Map<string, number>()
-
-function undoEpoch(optionId: string) {
-  return `${roundEpoch}:${setCountEpochs.get(optionId) ?? 0}`
-}
-
-function historyEntry(optionId: string, settled: Promise<CountOutcome>): HistoryEntry {
-  return markRaw({ optionId, settled })
-}
-
-function removeHistoryEntry(list: Ref<HistoryEntry[]>, entry: HistoryEntry) {
-  const index = list.value.indexOf(entry)
-  if (index !== -1) list.value.splice(index, 1)
-  return index
-}
+// Undo/redo history and the undo gate (useCountHistory); requests, toasts and
+// the optimistic counts stay here.
+const countHistory = useCountHistory({
+  isOpen: () => props.vote.open,
+  getDisplayedCount: (optionId) => getDisplayedCount(optionId),
+  sendCountChange: (optionId, action, gate) =>
+    sendCountChange(optionId, action, action === 'increment' ? 1 : -1, gate ? { gate } : {}),
+})
+const { clearRedoHistory, clearHistory } = countHistory
 
 const displayOptions = computed<VoteOption[]>(() =>
   props.vote.options.map((o, index) => ({
@@ -143,7 +110,6 @@ const COUNT_REQUEST_TIMEOUT_MS = 10_000
 // The server gives up on a request after its pool wait (30 s) plus its
 // statement_timeout (30 s): by then a click without an answer is stored or not.
 const COUNT_SETTLE_RECHECK_MS = 65_000
-const COUNT_CHANGE_SKIPPED = Symbol('count-change-skipped')
 let settleRecheckTimer: ReturnType<typeof setTimeout> | null = null
 
 // A $fetch error without an HTTP response: the request may still have reached
@@ -171,20 +137,18 @@ onBeforeUnmount(() => {
 // means no answer came, so it is rolled back on screen but may be stored (the
 // event is reloaded now and again once the server must have finished); 'stale'
 // means it settled after the vote was closed or reopened and must not touch the
-// current history. With `after`, the request waits for that earlier click and
-// is not sent ('skipped', rolled back silently) unless the click was stored and
-// `epoch` still matches undoEpoch().
+// current history. With `gate` (an undo), the request waits for that earlier
+// click and is not sent ('skipped', rolled back silently) unless the click was
+// stored and the gate's epoch still matches (countHistory.passUndoGate).
 async function sendCountChange(
   optionId: string,
   action: CountAction,
   delta: number,
-  options: { body?: { count: number }; after?: Promise<CountOutcome>; epoch?: string } = {}
+  options: { body?: { count: number }; gate?: CountUndoGate } = {}
 ): Promise<CountOutcome> {
   const result = await counts.change(optionId, delta, async () => {
-    if (options.after && (await options.after) !== 'ok') throw COUNT_CHANGE_SKIPPED
-    if (options.epoch !== undefined && options.epoch !== undoEpoch(optionId)) {
-      throw COUNT_CHANGE_SKIPPED
-    }
+    // Only an undo waits: every other request is sent without yielding.
+    if (options.gate) await countHistory.passUndoGate(optionId, options.gate)
     const res = await $fetch<{ data: { count: number; version: number } | null }>(
       `/api/admin/events/${props.eventId}/votes/${props.vote.id}/options/${optionId}/${action}`,
       action === 'set-count'
@@ -257,8 +221,7 @@ const votePhase = computed((): AdminVotePhase => {
 const openActionLabel = computed(() =>
   votePhase.value === 'results' ? t('admin.reopenVote') : t('admin.openVote')
 )
-const canUndo = computed(() => voteHistory.value.length > 0)
-const canRedo = computed(() => redoHistory.value.length > 0)
+const { canUndo, canRedo } = countHistory
 const sortableOptions = ref<VoteOption[]>([])
 const isReorderingOptions = ref(false)
 const dragStartOptions = ref<VoteOption[]>([])
@@ -297,9 +260,7 @@ watch(
 watch(
   () => props.vote.options.map((o) => o.id).join(','),
   () => {
-    const validIds = new Set(props.vote.options.map((o) => o.id))
-    voteHistory.value = voteHistory.value.filter((entry) => validIds.has(entry.optionId))
-    redoHistory.value = redoHistory.value.filter((entry) => validIds.has(entry.optionId))
+    countHistory.retainOptions(new Set(props.vote.options.map((o) => o.id)))
   }
 )
 
@@ -308,7 +269,7 @@ watch(
   () => props.vote.open,
   (open) => {
     if (!open) {
-      roundEpoch++
+      countHistory.bumpRound()
       counts.reset()
       clearHistory()
     }
@@ -334,7 +295,7 @@ async function toggleOpen() {
   const action = props.vote.open ? 'close' : 'open'
   isTogglingOpen.value = true
   // An undo still waiting for its click must not land after the open/close.
-  roundEpoch++
+  countHistory.bumpRound()
   try {
     const res = await $fetch<{ data: { winnerIds?: string[] } }>(
       `/api/admin/events/${props.eventId}/votes/${props.vote.id}/${action}`,
@@ -424,20 +385,9 @@ async function deleteVote() {
 const pendingDeleteOptionId = ref<string | null>(null)
 
 async function incrementOption(optionId: string) {
-  if (!props.vote.open) {
-    return
-  }
-
-  if (getDisplayedCount(optionId) === null) return
-
-  const entry = historyEntry(optionId, sendCountChange(optionId, 'increment', 1))
-  voteHistory.value.push(entry)
-  clearRedoHistory()
-
-  const outcome = await entry.settled
+  // Records the click in the history; a failed one has left it by now.
+  const outcome = await countHistory.increment(optionId)
   if (outcome === 'failed' || outcome === 'unknown') {
-    // Wherever the entry is now: an undo may have moved it to the redo stack.
-    if (removeHistoryEntry(voteHistory, entry) === -1) removeHistoryEntry(redoHistory, entry)
     umTrackEvent('vote_increment_failed', { voteId: props.vote.id, optionId })
   }
 }
@@ -469,40 +419,7 @@ function decrementAndFlash(optionId: string) {
 }
 
 function undoLastVote() {
-  if (!props.vote.open) {
-    return null
-  }
-
-  const entry = voteHistory.value.at(-1)
-
-  if (!entry) {
-    return null
-  }
-
-  voteHistory.value.pop()
-  const current = getDisplayedCount(entry.optionId)
-
-  if (current === null || current <= 0) {
-    return null
-  }
-
-  redoHistory.value.push(entry)
-  // Only undo a click that was really stored: the decrement waits for it.
-  void sendCountChange(entry.optionId, 'decrement', -1, {
-    after: entry.settled,
-    epoch: undoEpoch(entry.optionId),
-  }).then((outcome) => {
-    // Not sent, or maybe stored: never offer it again either way.
-    if (outcome === 'skipped' || outcome === 'unknown') {
-      removeHistoryEntry(redoHistory, entry)
-      return
-    }
-    // The vote is still stored: it can still be undone, not redone.
-    if (outcome !== 'failed') return
-    if (removeHistoryEntry(redoHistory, entry) !== -1) voteHistory.value.push(entry)
-  })
-
-  return entry.optionId
+  return countHistory.undo()
 }
 
 function triggerUndo() {
@@ -514,36 +431,7 @@ function triggerUndo() {
 }
 
 function redoLastVote() {
-  if (!props.vote.open) {
-    return null
-  }
-
-  const undone = redoHistory.value.at(-1)
-
-  if (!undone) {
-    return null
-  }
-
-  redoHistory.value.pop()
-
-  if (getDisplayedCount(undone.optionId) === null) {
-    return null
-  }
-
-  const entry = historyEntry(undone.optionId, sendCountChange(undone.optionId, 'increment', 1))
-  const epoch = redoEpoch
-  voteHistory.value.push(entry)
-  void entry.settled.then((outcome) => {
-    if (outcome !== 'failed' && outcome !== 'unknown') return
-    // An undo pressed meanwhile may have moved the entry to the redo stack.
-    const found =
-      removeHistoryEntry(voteHistory, entry) !== -1 || removeHistoryEntry(redoHistory, entry) !== -1
-    // Not stored: it can still be redone, unless a newer action cleared the
-    // redo stack. Maybe stored ('unknown'): never offer it again.
-    if (outcome === 'failed' && found && epoch === redoEpoch) redoHistory.value.push(undone)
-  })
-
-  return entry.optionId
+  return countHistory.redo()
 }
 
 function triggerRedo() {
@@ -578,9 +466,9 @@ async function setOptionCount(optionId: string, count: number) {
   const current = getDisplayedCount(optionId)
   if (current === null) return
 
-  clearHistory()
-  // A waiting undo on this option must not land after the count set here.
-  setCountEpochs.set(optionId, (setCountEpochs.get(optionId) ?? 0) + 1)
+  // Clears the history; a waiting undo on this option must not land after the
+  // count set here.
+  countHistory.beginSetCount(optionId)
   toast.add({ title: t('admin.toasts.historyCleared'), color: 'neutral', duration: 2000 })
   await sendCountChange(optionId, 'set-count', count - current, { body: { count } })
 }

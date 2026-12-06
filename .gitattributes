@@ -1,0 +1,14 @@
+# Everything is LF (see .editorconfig). Shell scripts run on Linux (the VPS,
+# the image): a CRLF checkout on Windows would break them.
+* text=auto eol=lf
+*.sh text eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.avif binary
+*.ico binary
+*.woff binary
+*.woff2 binary

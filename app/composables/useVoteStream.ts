@@ -1,5 +1,6 @@
 import type { MaybeRef, Ref } from 'vue'
 import type { SSEEvent, VoteCountUpdateEvent } from '~~/shared/types/sseEvents'
+import { mergeOptionsByVersion } from '~~/shared/utils/optionVersions'
 
 export interface VoteStreamVoteResponse {
   data: {
@@ -11,22 +12,6 @@ export interface VoteStreamVoteResponse {
 }
 
 export type VoteStreamOption = VoteCountUpdateEvent['options'][number]
-
-// Snapshots (SSE updates and reloads) can arrive out of order: keep the newer
-// count per option. A row without a version (an older server) is the truth.
-function mergeOptionsByVersion(
-  previous: VoteStreamOption[],
-  next: VoteStreamOption[]
-): VoteStreamOption[] {
-  const known = new Map(previous.map((option) => [option.id, option]))
-  return next.map((option) => {
-    if (typeof option.version !== 'number') return option
-    const current = known.get(option.id)
-    return current && typeof current.version === 'number' && current.version > option.version
-      ? { ...option, count: current.count, version: current.version }
-      : option
-  })
-}
 
 export function useVoteStream(voteId?: MaybeRef<string | null>, eventId?: MaybeRef<string | null>) {
   const options = ref<VoteStreamOption[]>([])
