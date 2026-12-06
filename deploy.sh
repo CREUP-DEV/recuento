@@ -431,7 +431,8 @@ backup_database() {
 }
 
 # Banner uploads are written as the container's user (uid 1000 in the image)
-# to APP_BANNERS_DIR, a bind mount of a host directory. Docker creates a
+# to APP_BANNERS_DIR (default: public/banners under the working directory,
+# /app/.output/public/banners), a bind mount of a host directory. Docker creates a
 # missing bind source owned by root, and then every upload fails with EACCES.
 # Checked before migrating or recreating anything, from a throwaway container
 # of the image about to run, so the user, the mounts and the permissions are
@@ -443,11 +444,8 @@ check_banners_dir() {
   result="$(docker compose run --rm --no-deps -T "$COMPOSE_APP_SERVICE" -e '
     const fs = require("node:fs")
     const path = require("node:path")
-    const configured = (process.env.APP_BANNERS_DIR || "").trim()
-    if (!configured) {
-      console.log("unset")
-      process.exit(0)
-    }
+    // Same default as getBannerUploadDir (server/utils/bannerPaths.ts).
+    const configured = (process.env.APP_BANNERS_DIR || "").trim() || "public/banners"
     const dir = path.resolve(configured)
     const uid = process.getuid?.() ?? "?"
     let mounted = "unknown"
@@ -469,9 +467,6 @@ check_banners_dir() {
 
   read -r verdict mounted dir uid _ <<<"$result" || true
   case "$status:$verdict" in
-    0:unset)
-      echo "WARNING: APP_BANNERS_DIR is not set in $COMPOSE_APP_SERVICE: banners stay inside the container and are lost when it is recreated." >&2
-      ;;
     0:ok)
       echo "    $dir is writable by uid $uid"
       if [ "$mounted" = "not-mounted" ]; then

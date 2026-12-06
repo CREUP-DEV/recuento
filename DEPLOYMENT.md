@@ -179,15 +179,15 @@ El proxy es el contenedor NGINX del Compose raíz compartido. Usa `deploy/nginx/
 
 Puntos obligatorios:
 
-- `resolver 127.0.0.11` (el DNS interno de Docker) y `proxy_pass $upstream` con una variable: NGINX resuelve el nombre en cada petición, así que arranca aunque la app esté parada y sigue a la IP nueva cuando un despliegue recrea el contenedor. Si el servicio no se llama `recuento-app`, cambia `set $upstream`
+- un bloque `upstream` con `resolver 127.0.0.11` (el DNS interno de Docker) y `server recuento-app:3000 resolve` (NGINX 1.27.3 o posterior): NGINX resuelve el nombre mientras funciona, así que arranca aunque la app esté parada y sigue a la IP nueva cuando un despliegue recrea el contenedor, y mantiene un pool `keepalive` de conexiones a la app. Si el contenedor no se llama `recuento-app`, cambia la línea `server`
 - `X-Forwarded-For $remote_addr`
 - `Host $host` y `X-Forwarded-Proto $scheme`: la comprobación de origen de las mutaciones de admin compara la cabecera `Origin` con la URL que reconstruye a partir de ellas; sin ellas, cada +1/-1 de la Mesa responde 403
-- `proxy_set_header Connection ""`: limpia la cabecera `Connection` (no hay WebSocket, así que tampoco `Upgrade`). No activa keep-alive hacia la app: un `proxy_pass` con variable, resuelto en cada petición, no tiene pool `keepalive`, así que NGINX abre una conexión nueva a la app en cada petición
+- `proxy_set_header Connection ""`: lo necesita el pool `keepalive` (no hay WebSocket, así que tampoco `Upgrade`)
 - `proxy_buffering off` y `gzip off` para `/api/sse/`; `gzip` para JSON, JS, CSS y SVG en el resto
 - bloquear `/health` (responde 404)
 - servir la app en HTTPS
 
-Mientras la app no responde (un despliegue, un reinicio), NGINX devuelve 502/504 y, con `error_page`, sirve `deploy/nginx/maintenance.html`, una página estática en español e inglés que se recarga sola. Móntala en el contenedor NGINX en la ruta del `root` del bloque `location = /recuento-maintenance.html`. Las respuestas 503 de la propia app pasan sin cambios, porque `proxy_intercept_errors` sigue desactivado.
+Mientras la app no responde (un despliegue, un reinicio), NGINX devuelve 502/504 y, con `error_page`, sirve `deploy/nginx/maintenance.html`, una página estática en español e inglés que se recarga sola. Móntala en el contenedor NGINX en la ruta del `alias` del bloque `location = /recuento-maintenance.html`. Las respuestas 503 de la propia app pasan sin cambios, porque `proxy_intercept_errors` sigue desactivado.
 
 Certificados: los gestiona ese NGINX. Las rutas de `ssl_certificate` y `ssl_certificate_key` del ejemplo (`/etc/nginx/certs/recuento.creup.es/…`) son un marcador: cámbialas por la ruta donde ese contenedor monta los certificados de `recuento.creup.es`, y da de alta el dominio en la herramienta que use para emitirlos y renovarlos.
 
@@ -195,7 +195,7 @@ Instalación típica: copia el vhost (y la página de mantenimiento) a la carpet
 
 ```bash
 scp deploy/nginx/recuento.production.example.conf usuario@servidor:/ruta/del/compose/<config-nginx>/recuento.conf
-scp deploy/nginx/maintenance.html usuario@servidor:/ruta/del/compose/<html-nginx>/recuento/recuento-maintenance.html
+scp deploy/nginx/maintenance.html usuario@servidor:/ruta/del/compose/<html-nginx>/recuento/maintenance.html
 ssh usuario@servidor
 cd /ruta/del/compose
 docker compose exec nginx nginx -t && docker compose exec nginx nginx -s reload

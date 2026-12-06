@@ -264,3 +264,58 @@ remote_run ${mode}`,
     expect(calls).toContain('compose pull recuento-app')
   })
 })
+
+describe.skipIf(!BASH)('deploy.sh check_banners_dir', () => {
+  let caseCount = 0
+  // The function lives in the remote script (a quoted heredoc), so sourcing
+  // deploy.sh does not define it: take its source text instead.
+  const checkFunction = readFileSync(DEPLOY_SH, 'utf8').match(
+    /^check_banners_dir\(\) \{\n[\s\S]*?\n\}\n/m
+  )?.[0]
+
+  it('finds check_banners_dir in deploy.sh', () => {
+    expect(checkFunction).toBeDefined()
+  })
+
+  // `docker compose run ... -e '<script>'` becomes `node -e '<script>'` in a
+  // scratch working directory: the check runs for real, only locally.
+  function runCheck(env: Record<string, string> = {}) {
+    const dir = join(workDir, `banners-${++caseCount}`)
+    mkdirSync(dir)
+    const result = runWithDeployScript(
+      `docker() {
+  while [ "$#" -gt 0 ] && [ "$1" != "-e" ]; do shift; done
+  node -e "$2"
+}
+banners_check_failed() { echo "CHECK FAILED" >&2; return 1; }
+${checkFunction ?? ''}
+COMPOSE_APP_SERVICE=recuento-app
+check_banners_dir`,
+      dir,
+      { APP_BANNERS_DIR: '', ...env }
+    )
+    return { ...result, dir }
+  }
+
+  // The production container runs from /app/.output with the banners volume
+  // mounted at the default public/banners, so an unset APP_BANNERS_DIR is not
+  // by itself a lost-uploads problem.
+  it('checks the default directory when APP_BANNERS_DIR is unset', () => {
+    const { status, stdout, stderr, dir } = runCheck()
+
+    expect(status).toBe(0)
+    expect(stderr).not.toMatch(/APP_BANNERS_DIR is not set/)
+    expect(stdout).toMatch(/public.banners is writable/)
+    expect(existsSync(join(dir, 'public', 'banners'))).toBe(true)
+    // A scratch directory is not a mount point (only knowable where
+    // /proc/self/mountinfo exists).
+    if (existsSync('/proc/self/mountinfo')) expect(stderr).toMatch(/is not a mount/)
+  })
+
+  it('checks the configured directory', () => {
+    const { status, stdout } = runCheck({ APP_BANNERS_DIR: 'data/banners' })
+
+    expect(status).toBe(0)
+    expect(stdout).toMatch(/data.banners is writable/)
+  })
+})
