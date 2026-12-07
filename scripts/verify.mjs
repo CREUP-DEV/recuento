@@ -19,7 +19,7 @@ const steps = [
       'node_modules/.cache/eslint/',
     ],
   ],
-  ['Format', ['prettier', '--check', '.']],
+  ['Format', ['oxfmt', '--check', '--threads=1']],
   ['Typecheck', ['nuxt', 'typecheck']],
   ['Typecheck scripts and tests', ['tsc', '-p', 'tsconfig.scripts.json']],
   ['Tests', ['vitest', 'run']],

@@ -104,7 +104,7 @@ Variables útiles en local:
 | `pnpm build`       | Construir para producción                                                                                    |
 | `pnpm preview`     | Previsualizar build                                                                                          |
 | `pnpm lint:fix`    | Lint + fix automático                                                                                        |
-| `pnpm format`      | Formatea con Prettier                                                                                        |
+| `pnpm format`      | Formatea con oxfmt                                                                                           |
 | `pnpm typecheck`   | Verificación de tipos                                                                                        |
 | `pnpm test`        | Tests (Vitest); `pnpm test:watch` en vivo                                                                    |
 | `pnpm verify`      | Lint, formato, tipos (app, scripts y tests) y tests sin modificar nada; no construye. Lo ejecuta `deploy.sh` |

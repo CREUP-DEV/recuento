@@ -1,0 +1,29 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "semi": false,
+  "singleQuote": true,
+  "tabWidth": 2,
+  "trailingComma": "es5",
+  "printWidth": 100,
+  "sortPackageJson": false,
+  "sortTailwindcss": {},
+  "overrides": [
+    {
+      "files": ["*.yml", "*.yaml"],
+      "options": { "singleQuote": false }
+    }
+  ],
+  "ignorePatterns": [
+    ".nuxt",
+    ".output",
+    ".data",
+    ".nitro",
+    ".cache",
+    "node_modules",
+    "coverage",
+    "public",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    "drizzle"
+  ]
+}

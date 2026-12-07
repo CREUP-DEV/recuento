@@ -296,7 +296,7 @@ Validate at the HTTP boundary (request body, query, params). Trust internal serv
 
 ## Testing
 
-- `pnpm test` runs Vitest; `pnpm verify` runs `nuxt prepare`, lint (no `--fix`), `prettier --check`, `nuxt typecheck`, `tsc -p tsconfig.scripts.json` (root configs except `nuxt.config.ts` and `i18n.config.ts`, `ops/`, `scripts/`, `tests/`) and the tests, and stops at the first failure. `deploy.sh` runs it before building; `DEPLOY_SKIP_VERIFY=1` skips it.
+- `pnpm test` runs Vitest; `pnpm verify` runs `nuxt prepare`, lint (no `--fix`), `oxfmt --check` (single-threaded: multi-threaded, oxfmt 0.81 with Tailwind sorting segfaults now and then on Windows), `nuxt typecheck`, `tsc -p tsconfig.scripts.json` (root configs except `nuxt.config.ts` and `i18n.config.ts`, `ops/`, `scripts/`, `tests/`) and the tests, and stops at the first failure. `deploy.sh` runs it before building; `DEPLOY_SKIP_VERIFY=1` skips it.
 - Tests live in `tests/` (never next to the code: Nuxt and Nitro scan `app/` and `server/` for auto-imports and routes) and import modules directly, with no Nuxt runtime. Code under test must import what it uses (`h3`, `vue`, `drizzle-orm`). Server handlers and utils import everything explicitly, so tests import them directly; when app logic sits behind Nuxt auto-imports (a composable), extract it into a pure module and test that.
 - Mock `server/db` with `vi.mock`: tests never need PostgreSQL. Route handlers and migrations against a real database have no automated suite yet: check them by hand against a throwaway PostgreSQL before risky changes.
 - `tests/helpers/h3.ts` runs handlers and middleware on a real h3 app whose error JSON matches Nitro production.
