@@ -39,13 +39,20 @@ function openingTags(sfc: string, name: string) {
 }
 
 const ADMIN_VOTE_PANEL = 'app/components/admin/AdminVotePanel.vue'
+const ADMIN_CONFIRM_DELETE = 'app/components/admin/AdminConfirmDeleteModal.vue'
+const ADMIN_VOTE_SETTINGS_MODAL = 'app/components/admin/AdminVoteSettingsModal.vue'
+const ADMIN_COUNTER_BAR = 'app/components/admin/AdminVoteCounterBar.vue'
+const ADMIN_VOTE_COUNTS = 'app/composables/useAdminVoteCounts.ts'
 const ADMIN_EVENTS = 'app/pages/admin/events/index.vue'
 const ADMIN_EVENT = 'app/pages/admin/events/[id].vue'
 const LOCAL_VOTE = 'app/pages/local.vue'
 
 describe('modals have an accessible name (5.3)', () => {
   it.each([
-    [ADMIN_VOTE_PANEL, 3, 2],
+    // The vote panel's modals live in these two components.
+    [ADMIN_VOTE_PANEL, 0, 0],
+    [ADMIN_CONFIRM_DELETE, 1, 1],
+    [ADMIN_VOTE_SETTINGS_MODAL, 1, 0],
     [ADMIN_EVENTS, 1, 1],
     [ADMIN_EVENT, 1, 1],
     [LOCAL_VOTE, 3, 3],
@@ -146,7 +153,7 @@ describe('mobile counting', () => {
     expect(reset).not.toContain('option.color !== defaultColor')
   })
 
-  it.each([ADMIN_VOTE_PANEL, LOCAL_VOTE])(
+  it.each([ADMIN_COUNTER_BAR, LOCAL_VOTE])(
     '%s labels counter buttons past the ninth option with initials, not ? (5.8)',
     (path) => {
       const sfc = source(path)
@@ -158,6 +165,20 @@ describe('mobile counting', () => {
 
 describe('count requests (2.5)', () => {
   it('send no x-request-id header: the server no longer deduplicates by it', () => {
-    expect(source(ADMIN_VOTE_PANEL)).not.toContain('x-request-id')
+    expect(source(ADMIN_VOTE_COUNTS)).not.toContain('x-request-id')
+  })
+})
+
+describe('admin vote panel pieces', () => {
+  // Both are unmounted as soon as the vote leaves setup, and Vue drops an
+  // emit from an unmounted component: a save that finished after the vote
+  // opened would never reach the page. The panel sends their requests.
+  it.each([
+    'app/components/admin/AdminVoteSetupSettings.vue',
+    'app/components/admin/AdminVoteAddOption.vue',
+  ])('%s sends no request and declares no events', (path) => {
+    const sfc = source(path)
+    expect(sfc).not.toContain('$fetch')
+    expect(sfc).not.toContain('defineEmits')
   })
 })

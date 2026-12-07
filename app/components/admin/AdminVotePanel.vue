@@ -1,23 +1,15 @@
 <script setup lang="ts">
 import draggable from 'vuedraggable'
-import { SUGGESTED_OPTION_LABEL_KEYS, getVoteShortcut } from '~~/shared/constants/voteOptions'
-import {
-  buildVoteResultsText,
-  getDefaultOptionColor,
-  getMobileOptionButtonStyle,
-  getOptionSuggestionLabels,
-  getOptionDisplayColor,
-} from '~~/shared/utils/votePresentation'
+import { getVoteShortcut } from '~~/shared/constants/voteOptions'
+import { buildVoteResultsText } from '~~/shared/utils/votePresentation'
 import { calculateWinners } from '~~/shared/utils/winnerCalculation'
+import { useAdminVoteCounts } from '@/composables/useAdminVoteCounts'
 import {
-  COUNT_CHANGE_SKIPPED,
-  type CountOutcome,
-  type CountUndoGate,
-  useCountHistory,
-} from '@/composables/useCountHistory'
-import { getOptionButtonText } from '@/utils/initials'
+  collectDefaultColorOverrides,
+  moveVoteOption,
+  withReassignedVoteShortcuts,
+} from '@/utils/optionOrder'
 import type {
-  AdminOptionCountDto,
   AdminPanelVote,
   AdminPanelVoteOption,
   AdminVoteClosedDto,
@@ -49,131 +41,61 @@ const localePath = useLocalePath()
 const { copy } = useClipboard()
 const { launchConfetti } = useConfetti()
 
-// ─── Optimistic counts ────────────────────────────────────────────────────────
-// The server count is the truth; useOptimisticCounts shows each click at once
-// and keeps the newest confirmed count per option by version, so neither a
-// late response nor an older snapshot (refresh, SSE) can move a count back.
-// SSE count updates only exist for visible votes: on a hidden vote the
-// responses are what bring the panel in line with the database.
+// ─── Counting ─────────────────────────────────────────────────────────────────
+// +1, -1, set count, undo and redo, with their requests and toasts
+// (useAdminVoteCounts over useOptimisticCounts and useCountHistory).
 
-type CountAction = 'increment' | 'decrement' | 'set-count'
-
-const counts = useOptimisticCounts(() => props.vote.options)
-// Undo/redo history and the undo gate (useCountHistory); requests, toasts and
-// the optimistic counts stay here.
-const countHistory = useCountHistory({
-  isOpen: () => props.vote.open,
-  getDisplayedCount: (optionId) => getDisplayedCount(optionId),
-  sendCountChange: (optionId, action, gate) =>
-    sendCountChange(optionId, action, action === 'increment' ? 1 : -1, gate ? { gate } : {}),
+const {
+  displayOptions,
+  getDisplayedCount,
+  canUndo,
+  canRedo,
+  clearHistory,
+  incrementOption,
+  decrementOption,
+  setOptionCount,
+  undo: undoLastVote,
+  redo: redoLastVote,
+  beginOpenToggle,
+  resetRound,
+} = useAdminVoteCounts({
+  vote: () => props.vote,
+  eventId: () => props.eventId,
+  refresh: () => emit('refresh'),
+  updateOption: (optionId, fields) => emit('update-option', optionId, fields),
 })
-const { clearRedoHistory, clearHistory } = countHistory
 
-const displayOptions = computed<VoteOption[]>(() =>
-  props.vote.options.map((o, index) => ({
-    ...o,
-    shortcut: getVoteShortcut(index),
-    count: counts.displayedCount(o),
-  }))
+const { flashingOptionId, flashOption } = useVoteKeyboard(
+  computed(() => displayOptions.value),
+  (optionId) => incrementOption(optionId),
+  computed(() => props.vote.open),
+  () => undoLastVote(),
+  () => redoLastVote()
 )
 
-function getDisplayedCount(optionId: string) {
-  return displayOptions.value.find((option) => option.id === optionId)?.count ?? null
+function incrementAndFlash(optionId: string) {
+  void incrementOption(optionId)
+  flashOption(optionId)
 }
 
-// Once an option has nothing in flight, hand its newest confirmed count to the
-// page so everything reading the vote (closed list, winners) agrees.
-function syncConfirmedCount(optionId: string) {
-  if (counts.hasPending(optionId)) return
-  const option = props.vote.options.find((entry) => entry.id === optionId)
-  const newer = option ? counts.newerThan(option) : null
-  if (newer) emit('update-option', optionId, { count: newer.count, version: newer.version })
+function decrementAndFlash(optionId: string) {
+  const option = displayOptions.value.find((entry) => entry.id === optionId)
+  if (!option || option.count <= 0) return
+  void decrementOption(optionId)
+  flashOption(optionId)
 }
 
-// Without a timeout a request stuck on a half-open connection would freeze the
-// option's burst (and hide every newer count) until the browser gives up.
-const COUNT_REQUEST_TIMEOUT_MS = 10_000
-// The server gives up on a request after its pool wait (30 s) plus its
-// statement_timeout (30 s): by then a click without an answer is stored or not.
-const COUNT_SETTLE_RECHECK_MS = 65_000
-let settleRecheckTimer: ReturnType<typeof setTimeout> | null = null
-
-// A $fetch error without an HTTP response: the request may still have reached
-// the server and been stored.
-function hasNoResponse(error: unknown) {
-  if (typeof error !== 'object' || error === null) return false
-  const details = error as { response?: unknown; statusCode?: unknown }
-  return !details.response && !details.statusCode
+function triggerUndo() {
+  const optionId = undoLastVote()
+  if (optionId) flashOption(optionId)
 }
 
-function scheduleSettleRecheck() {
-  if (settleRecheckTimer) clearTimeout(settleRecheckTimer)
-  settleRecheckTimer = setTimeout(() => {
-    settleRecheckTimer = null
-    emit('refresh')
-  }, COUNT_SETTLE_RECHECK_MS)
+function triggerRedo() {
+  const optionId = redoLastVote()
+  if (optionId) flashOption(optionId)
 }
 
-onBeforeUnmount(() => {
-  if (settleRecheckTimer) clearTimeout(settleRecheckTimer)
-})
-
-// Applies `delta` at once and sends the request. 'failed' means the server did
-// not store it (the click is rolled back and the event reloaded); 'unknown'
-// means no answer came, so it is rolled back on screen but may be stored (the
-// event is reloaded now and again once the server must have finished); 'stale'
-// means it settled after the vote was closed or reopened and must not touch the
-// current history. With `gate` (an undo), the request waits for that earlier
-// click and is not sent ('skipped', rolled back silently) unless the click was
-// stored and the gate's epoch still matches (countHistory.passUndoGate).
-async function sendCountChange(
-  optionId: string,
-  action: CountAction,
-  delta: number,
-  options: { body?: { count: number }; gate?: CountUndoGate } = {}
-): Promise<CountOutcome> {
-  const result = await counts.change(optionId, delta, async () => {
-    // Only an undo waits: every other request is sent without yielding.
-    if (options.gate) await countHistory.passUndoGate(optionId, options.gate)
-    const res = await $fetch<ApiResponse<AdminOptionCountDto>>(
-      `/api/admin/events/${props.eventId}/votes/${props.vote.id}/options/${optionId}/${action}`,
-      action === 'set-count'
-        ? { method: 'POST', body: options.body, timeout: COUNT_REQUEST_TIMEOUT_MS }
-        : { method: 'POST', timeout: COUNT_REQUEST_TIMEOUT_MS }
-    )
-    return res?.data
-  })
-
-  if (result.status === 'ok') {
-    syncConfirmedCount(optionId)
-    return 'ok'
-  }
-  // The earlier click already reported its own failure.
-  if (result.error === COUNT_CHANGE_SKIPPED) {
-    return result.status === 'stale' ? 'stale' : 'skipped'
-  }
-  if (result.status === 'failed' && hasNoResponse(result.error)) {
-    emit('refresh')
-    // A late commit must show up even on a hidden vote (no SSE count updates).
-    scheduleSettleRecheck()
-    toast.add({
-      title: t('admin.toasts.countUncertain'),
-      description: t('admin.toasts.countUncertainDescription'),
-      color: 'warning',
-    })
-    return 'unknown'
-  }
-  if (result.status === 'failed') emit('refresh')
-  if (result.error !== undefined) {
-    // The click was not stored, even if the vote has closed since.
-    toast.add({
-      title: t('common.error'),
-      description: getApiErrorDescription(result.error),
-      color: 'error',
-    })
-  }
-  return result.status
-}
+// ─── Results ──────────────────────────────────────────────────────────────────
 
 const winnerIds = computed(() => {
   if (props.vote.open) return new Set<string>()
@@ -200,71 +122,22 @@ const votePhase = computed((): AdminVotePhase => {
   if (totalVotes.value > 0) return 'results'
   return 'setup'
 })
-const openActionLabel = computed(() =>
-  votePhase.value === 'results' ? t('admin.reopenVote') : t('admin.openVote')
-)
-const { canUndo, canRedo } = countHistory
-const sortableOptions = ref<VoteOption[]>([])
-const isReorderingOptions = ref(false)
-const dragStartOptions = ref<VoteOption[]>([])
-const { listContainerRef: closedOptionsContainerRef, animateLayoutChange } = useListFlipAnimation()
 
-function withReassignedShortcuts(options: VoteOption[]) {
-  return options.map((option, index) => ({
-    ...option,
-    shortcut: getVoteShortcut(index),
-  }))
-}
-
-function collectColorOverrides(options: VoteOption[]) {
-  const overrides: Record<string, string> = {}
-  options.forEach((option, i) => {
-    if (option.color === null) {
-      overrides[option.id] = getDefaultOptionColor(i)
-    }
-  })
-  return overrides
-}
-
-watch(
-  () => props.vote.options,
-  (options) => {
-    if (isReorderingOptions.value) {
-      return
-    }
-
-    sortableOptions.value = withReassignedShortcuts(options)
-  },
-  { immediate: true }
-)
-
-// Drop history for options removed elsewhere.
-watch(
-  () => props.vote.options.map((o) => o.id).join(','),
-  () => {
-    countHistory.retainOptions(new Set(props.vote.options.map((o) => o.id)))
+async function copyResults() {
+  try {
+    await copy(
+      buildVoteResultsText(
+        props.vote.name,
+        t('admin.totalEmitted'),
+        totalVotes.value,
+        displayOptions.value
+      )
+    )
+    toast.add({ title: t('admin.copySuccess'), color: 'success' })
+  } catch {
+    toast.add({ title: t('admin.copyError'), color: 'error' })
   }
-)
-
-// A closed vote takes no more counts: forget what was in flight and the history.
-watch(
-  () => props.vote.open,
-  (open) => {
-    if (!open) {
-      countHistory.bumpRound()
-      counts.reset()
-      clearHistory()
-    }
-  }
-)
-
-const { flashingOptionId, flashOption } = useVoteKeyboard(
-  computed(() => displayOptions.value),
-  (optionId) => incrementOption(optionId),
-  computed(() => props.vote.open),
-  () => undoLastVote(),
-  () => redoLastVote()
-)
+}
 
 // ─── Vote actions ─────────────────────────────────────────────────────────────
 
@@ -277,7 +150,7 @@ async function toggleOpen() {
   const action = props.vote.open ? 'close' : 'open'
   isTogglingOpen.value = true
   // An undo still waiting for its click must not land after the open/close.
-  countHistory.bumpRound()
+  beginOpenToggle()
   try {
     const res = await $fetch<ApiResponse<AdminVoteOpenedDto | AdminVoteClosedDto>>(
       `/api/admin/events/${props.eventId}/votes/${props.vote.id}/${action}`,
@@ -296,8 +169,7 @@ async function toggleOpen() {
     ) {
       launchConfetti()
     }
-    counts.reset()
-    clearHistory()
+    resetRound()
     emit('refresh', action === 'open' ? props.vote.id : undefined)
   } catch (err: unknown) {
     // The conflict details sit in the h3 error's `data` (openVote in
@@ -370,101 +242,69 @@ async function deleteVote() {
   }
 }
 
-// ─── Option actions ───────────────────────────────────────────────────────────
+// ─── Vote settings ────────────────────────────────────────────────────────────
+// The requests and the accordion state stay here: AdminVoteSetupSettings is
+// unmounted as soon as the vote opens, so a save that finishes after that
+// must still update the page, and a vote closed with no votes goes back to
+// setup with the accordion collapsed.
+
+const settingsOpen = ref(true)
+
+async function saveVoteSettings(
+  fields: Partial<Pick<Vote, 'slug' | 'minimumVotes' | 'maxWinners' | 'confettiEnabled'>>,
+  successToast: boolean
+) {
+  try {
+    const response = await $fetch<ApiResponse<AdminVoteDto>>(
+      `/api/admin/events/${props.eventId}/votes/${props.vote.id}`,
+      { method: 'PATCH', body: fields }
+    )
+    // The server may adjust a slug: the page takes the stored one.
+    emit('update-vote', 'slug' in fields ? { slug: response.data.slug } : fields)
+    if (successToast) toast.add({ title: t('admin.toasts.voteSettingsUpdated'), color: 'success' })
+    return response.data
+  } catch (error) {
+    toast.add({
+      title: t('admin.toasts.voteSettingsError'),
+      description: getApiErrorDescription(error),
+      color: 'error',
+    })
+    return null
+  }
+}
+
+watch(
+  () => props.vote.open,
+  (open) => {
+    if (open) settingsOpen.value = false
+  }
+)
+
+// ─── Option editing (closed vote) ─────────────────────────────────────────────
 
 const pendingDeleteOptionId = ref<string | null>(null)
 const pendingDeleteOptionLabel = computed(
   () => displayOptions.value.find((o) => o.id === pendingDeleteOptionId.value)?.label ?? ''
 )
 
-async function incrementOption(optionId: string) {
-  // Records the click in the history; a failed one has left it by now.
-  const outcome = await countHistory.increment(optionId)
-  if (outcome === 'failed' || outcome === 'unknown') {
-    umTrackEvent('vote_increment_failed', { voteId: props.vote.id, optionId })
-  }
-}
+// vuedraggable reorders this list in place, so it stays a local copy of the
+// options while a reorder is being stored.
+const sortableOptions = ref<VoteOption[]>([])
+const isReorderingOptions = ref(false)
+const dragStartOptions = ref<VoteOption[]>([])
+const { listContainerRef: closedOptionsContainerRef, animateLayoutChange } = useListFlipAnimation()
 
-function incrementAndFlash(optionId: string) {
-  void incrementOption(optionId)
-  flashOption(optionId)
-}
+watch(
+  () => props.vote.options,
+  (options) => {
+    if (isReorderingOptions.value) {
+      return
+    }
 
-async function decrementOption(optionId: string) {
-  if (!props.vote.open) {
-    return
-  }
-
-  const current = getDisplayedCount(optionId)
-  if (current === null || current <= 0) {
-    return
-  }
-
-  clearRedoHistory()
-  await sendCountChange(optionId, 'decrement', -1)
-}
-
-function decrementAndFlash(optionId: string) {
-  const option = displayOptions.value.find((entry) => entry.id === optionId)
-  if (!option || option.count <= 0) return
-  void decrementOption(optionId)
-  flashOption(optionId)
-}
-
-function undoLastVote() {
-  return countHistory.undo()
-}
-
-function triggerUndo() {
-  const optionId = undoLastVote()
-
-  if (optionId) {
-    flashOption(optionId)
-  }
-}
-
-function redoLastVote() {
-  return countHistory.redo()
-}
-
-function triggerRedo() {
-  const optionId = redoLastVote()
-
-  if (optionId) {
-    flashOption(optionId)
-  }
-}
-
-async function copyResults() {
-  try {
-    await copy(
-      buildVoteResultsText(
-        props.vote.name,
-        t('admin.totalEmitted'),
-        totalVotes.value,
-        displayOptions.value
-      )
-    )
-    toast.add({ title: t('admin.copySuccess'), color: 'success' })
-  } catch {
-    toast.add({ title: t('admin.copyError'), color: 'error' })
-  }
-}
-
-async function setOptionCount(optionId: string, count: number) {
-  if (!props.vote.open) {
-    return
-  }
-
-  const current = getDisplayedCount(optionId)
-  if (current === null) return
-
-  // Clears the history; a waiting undo on this option must not land after the
-  // count set here.
-  countHistory.beginSetCount(optionId)
-  toast.add({ title: t('admin.toasts.historyCleared'), color: 'neutral', duration: 2000 })
-  await sendCountChange(optionId, 'set-count', count - current, { body: { count } })
-}
+    sortableOptions.value = withReassignedVoteShortcuts(options)
+  },
+  { immediate: true }
+)
 
 async function updateOptionColor(optionId: string, color: string | null) {
   try {
@@ -479,6 +319,24 @@ async function updateOptionColor(optionId: string, color: string | null) {
   } catch (error) {
     toast.add({
       title: t('admin.toasts.colorError'),
+      description: getApiErrorDescription(error),
+      color: 'error',
+    })
+  }
+}
+
+async function updateOptionCanWin(optionId: string, canWin: boolean) {
+  try {
+    await $fetch(`/api/admin/events/${props.eventId}/votes/${props.vote.id}/options/${optionId}`, {
+      method: 'PATCH',
+      body: { canWin },
+    })
+    emit('update-option', optionId, { canWin })
+    const opt = sortableOptions.value.find((o) => o.id === optionId)
+    if (opt) opt.canWin = canWin
+  } catch (error) {
+    toast.add({
+      title: t('admin.toasts.canWinError'),
       description: getApiErrorDescription(error),
       color: 'error',
     })
@@ -505,6 +363,29 @@ async function executeDeleteOption() {
   }
 }
 
+async function addOption(label: string) {
+  const trimmedLabel = label.trim()
+
+  if (!trimmedLabel) return false
+
+  try {
+    await $fetch(`/api/admin/events/${props.eventId}/votes/${props.vote.id}/options`, {
+      method: 'POST',
+      body: { label: trimmedLabel },
+    })
+    clearHistory()
+    emit('refresh')
+    return true
+  } catch (error) {
+    toast.add({
+      title: t('admin.toasts.optionAddError'),
+      description: getApiErrorDescription(error),
+      color: 'error',
+    })
+    return false
+  }
+}
+
 async function persistOptionOrder(orderedIds: string[], colorOverrides?: Record<string, string>) {
   try {
     await $fetch(`/api/admin/events/${props.eventId}/votes/${props.vote.id}/options/reorder`, {
@@ -525,34 +406,20 @@ async function persistOptionOrder(orderedIds: string[], colorOverrides?: Record<
 }
 
 async function moveOption(fromIndex: number, toIndex: number) {
-  if (toIndex < 0 || toIndex >= sortableOptions.value.length || isReorderingOptions.value) {
-    return
-  }
-
+  if (isReorderingOptions.value) return
   const previousOptions = sortableOptions.value.map((option) => ({ ...option }))
-  const colorOverrides = collectColorOverrides(sortableOptions.value)
-
-  const reordered = sortableOptions.value.map((option) => ({
-    ...option,
-    color: colorOverrides[option.id] ?? option.color,
-  }))
-  const [moved] = reordered.splice(fromIndex, 1)
-  if (!moved) {
-    return
-  }
-
-  reordered.splice(toIndex, 0, moved)
-  const normalizedOptions = withReassignedShortcuts(reordered)
+  const move = moveVoteOption(sortableOptions.value, fromIndex, toIndex)
+  if (!move) return
 
   await animateLayoutChange(() => {
-    sortableOptions.value = normalizedOptions
+    sortableOptions.value = move.options
   })
 
   isReorderingOptions.value = true
 
   const persisted = await persistOptionOrder(
-    normalizedOptions.map((option) => option.id),
-    colorOverrides
+    move.options.map((option) => option.id),
+    move.colorOverrides
   )
 
   if (!persisted) {
@@ -575,7 +442,7 @@ async function onDragChange(event: { moved?: { oldIndex: number; newIndex: numbe
   }
 
   const previousOptions = dragStartOptions.value.map((option) => ({ ...option }))
-  const colorOverrides = collectColorOverrides(sortableOptions.value)
+  const colorOverrides = collectDefaultColorOverrides(sortableOptions.value)
 
   isReorderingOptions.value = true
   sortableOptions.value.forEach((option, i) => {
@@ -596,163 +463,7 @@ async function onDragChange(event: { moved?: { oldIndex: number; newIndex: numbe
   isReorderingOptions.value = false
 }
 
-// ─── Vote settings ────────────────────────────────────────────────────────────
-
-const settingsOpen = ref(true)
-
-watch(
-  () => props.vote.open,
-  (open) => {
-    if (open) settingsOpen.value = false
-  }
-)
-
-const settingsMinimumVotes = ref<string>(
-  props.vote.minimumVotes !== null ? String(props.vote.minimumVotes) : ''
-)
-const settingsMaxWinners = ref<string>(
-  props.vote.maxWinners !== null ? String(props.vote.maxWinners) : ''
-)
-const settingsSlug = ref(props.vote.slug)
-const confettiToggle = ref(props.vote.confettiEnabled)
-
-watch(
-  () => props.vote.minimumVotes,
-  (val) => {
-    settingsMinimumVotes.value = val !== null ? String(val) : ''
-  }
-)
-watch(
-  () => props.vote.maxWinners,
-  (val) => {
-    settingsMaxWinners.value = val !== null ? String(val) : ''
-  }
-)
-watch(
-  () => props.vote.confettiEnabled,
-  (val) => {
-    confettiToggle.value = val
-  }
-)
-watch(
-  () => props.vote.slug,
-  (val) => {
-    settingsSlug.value = val
-  }
-)
-
-async function updateConfettiSetting(value: boolean) {
-  try {
-    await $fetch(`/api/admin/events/${props.eventId}/votes/${props.vote.id}`, {
-      method: 'PATCH',
-      body: { confettiEnabled: value },
-    })
-    emit('update-vote', { confettiEnabled: value })
-  } catch (error) {
-    confettiToggle.value = !value
-    toast.add({
-      title: t('admin.toasts.voteSettingsError'),
-      description: getApiErrorDescription(error),
-      color: 'error',
-    })
-  }
-}
-
-async function updateVoteSettings(field: 'minimumVotes' | 'maxWinners', rawValue: string | number) {
-  const str = String(rawValue)
-  const parsed = str.trim() === '' ? null : parseInt(str, 10)
-  if (parsed !== null && (Number.isNaN(parsed) || parsed < 1)) return
-  const currentVal = field === 'minimumVotes' ? props.vote.minimumVotes : props.vote.maxWinners
-  if (parsed === currentVal) return
-  try {
-    await $fetch(`/api/admin/events/${props.eventId}/votes/${props.vote.id}`, {
-      method: 'PATCH',
-      body: { [field]: parsed },
-    })
-    emit('update-vote', { [field]: parsed })
-    toast.add({ title: t('admin.toasts.voteSettingsUpdated'), color: 'success' })
-  } catch (error) {
-    toast.add({
-      title: t('admin.toasts.voteSettingsError'),
-      description: getApiErrorDescription(error),
-      color: 'error',
-    })
-  }
-}
-
-async function updateVoteSlug() {
-  const slug = settingsSlug.value.trim()
-  if (!slug || slug === props.vote.slug) return
-
-  try {
-    const response = await $fetch<ApiResponse<AdminVoteDto>>(
-      `/api/admin/events/${props.eventId}/votes/${props.vote.id}`,
-      {
-        method: 'PATCH',
-        body: { slug },
-      }
-    )
-    emit('update-vote', { slug: response.data.slug })
-    settingsSlug.value = response.data.slug
-    toast.add({ title: t('admin.toasts.voteSettingsUpdated'), color: 'success' })
-  } catch (error) {
-    settingsSlug.value = props.vote.slug
-    toast.add({
-      title: t('admin.toasts.voteSettingsError'),
-      description: getApiErrorDescription(error),
-      color: 'error',
-    })
-  }
-}
-
-async function updateOptionCanWin(optionId: string, canWin: boolean) {
-  try {
-    await $fetch(`/api/admin/events/${props.eventId}/votes/${props.vote.id}/options/${optionId}`, {
-      method: 'PATCH',
-      body: { canWin },
-    })
-    emit('update-option', optionId, { canWin })
-    const opt = sortableOptions.value.find((o) => o.id === optionId)
-    if (opt) opt.canWin = canWin
-  } catch (error) {
-    toast.add({
-      title: t('admin.toasts.canWinError'),
-      description: getApiErrorDescription(error),
-      color: 'error',
-    })
-  }
-}
-
-const newOptionLabel = ref('')
-const suggestedOptionLabels = computed(() =>
-  getOptionSuggestionLabels(t, SUGGESTED_OPTION_LABEL_KEYS[props.vote.options.length])
-)
-
-async function addOptionWithLabel(label: string) {
-  const trimmedLabel = label.trim()
-
-  if (!trimmedLabel) return
-
-  try {
-    await $fetch(`/api/admin/events/${props.eventId}/votes/${props.vote.id}/options`, {
-      method: 'POST',
-      body: { label: trimmedLabel },
-    })
-    newOptionLabel.value = ''
-    clearHistory()
-    emit('refresh')
-  } catch (error) {
-    toast.add({
-      title: t('admin.toasts.optionAddError'),
-      description: getApiErrorDescription(error),
-      color: 'error',
-    })
-  }
-}
-
-async function submitAddOption() {
-  await addOptionWithLabel(newOptionLabel.value)
-}
+// ─── Layout ───────────────────────────────────────────────────────────────────
 
 const activeShortcuts = computed(() =>
   displayOptions.value
@@ -760,13 +471,11 @@ const activeShortcuts = computed(() =>
     .filter((shortcut): shortcut is string => Boolean(shortcut))
 )
 
-const floatingBarRef = ref<HTMLElement | null>(null)
-const { height: floatingBarHeight } = useElementSize(floatingBarRef)
+const showCounterBar = computed(() => props.vote.open && displayOptions.value.length > 0)
+const counterBarHeight = ref(0)
 const isDesktop = useMediaQuery('(min-width: 768px)')
 const mobileBottomPadding = computed(() =>
-  !isDesktop.value && props.vote.open && displayOptions.value.length > 0
-    ? `${floatingBarHeight.value + 16}px`
-    : undefined
+  !isDesktop.value && showCounterBar.value ? `${counterBarHeight.value + 16}px` : undefined
 )
 
 // Warn before unloading while a vote is active so admins don't accidentally lose context
@@ -784,226 +493,33 @@ useEventListener(window, 'beforeunload', (e: BeforeUnloadEvent) => {
     :class="vote.open ? 'border-primary/20 shadow-sm' : 'shadow-sm'"
     :style="mobileBottomPadding ? { paddingBottom: mobileBottomPadding } : {}"
   >
-    <!-- Header -->
-    <div
-      class="border-default relative z-10 flex flex-col gap-3 border-b px-4 py-3 transition-colors duration-200 sm:px-5"
-      :class="vote.open ? 'bg-muted/20' : 'bg-transparent'"
-    >
-      <!-- Row 1: name + primary action -->
-      <div class="flex min-w-0 items-start gap-3">
-        <button
-          type="button"
-          class="focus-visible:ring-primary/60 flex min-w-0 flex-1 items-start gap-2 rounded-sm pt-1 text-left focus-visible:ring-2 focus-visible:outline-none"
-          :aria-expanded="expanded"
-          :aria-controls="`admin-vote-panel-${vote.id}`"
-          @click="emit('toggle')"
-        >
-          <UIcon
-            name="i-tabler-chevron-right"
-            class="text-muted size-4 shrink-0 transition-transform duration-200"
-            :class="expanded ? 'rotate-90' : ''"
-            aria-hidden="true"
-          />
-          <span class="min-w-0 leading-snug font-semibold wrap-break-word">{{ vote.name }}</span>
-        </button>
-        <UButton
-          v-if="!vote.open"
-          icon="i-tabler-player-play"
-          variant="subtle"
-          color="success"
-          size="sm"
-          class="shrink-0 transition-transform duration-200 active:scale-95"
-          :loading="isTogglingOpen"
-          :aria-label="openActionLabel"
-          @click="toggleOpen"
-        >
-          {{ openActionLabel }}
-        </UButton>
-        <UButton
-          v-else
-          icon="i-tabler-player-stop"
-          variant="subtle"
-          color="error"
-          size="sm"
-          class="shrink-0 transition-transform duration-200 active:scale-95"
-          :loading="isTogglingOpen"
-          :aria-label="t('admin.closeVote')"
-          @click="toggleOpen"
-        >
-          {{ t('admin.closeVote') }}
-        </UButton>
-      </div>
-      <!-- Row 2: status + secondary actions -->
-      <div class="flex flex-wrap items-center gap-2 pl-6">
-        <span v-if="votePhase !== 'setup'" class="text-muted text-sm">
-          {{ t('admin.totalEmitted') }}:
-          <span class="font-mono font-semibold">{{ totalVotes }}</span>
-        </span>
-        <div class="ml-auto flex flex-wrap items-center justify-end gap-1">
-          <UButton
-            v-if="votePhase !== 'setup'"
-            icon="i-tabler-settings"
-            variant="ghost"
-            color="neutral"
-            size="sm"
-            :aria-label="t('admin.viewVoteSettings')"
-            @click="showSettingsModal = true"
-          />
-          <Transition name="vote-controls">
-            <div v-if="vote.open" class="hidden md:inline-flex">
-              <UButton
-                icon="i-tabler-arrow-back-up"
-                variant="subtle"
-                color="neutral"
-                size="xs"
-                :disabled="!canUndo"
-                aria-keyshortcuts="Backspace"
-                @click="triggerUndo"
-              >
-                {{ t('admin.undoLastVoteButton') }}
-              </UButton>
-            </div>
-          </Transition>
-          <Transition name="vote-controls">
-            <div v-if="vote.open" class="hidden md:inline-flex">
-              <UButton
-                icon="i-tabler-arrow-forward-up"
-                variant="subtle"
-                color="neutral"
-                size="xs"
-                :disabled="!canRedo"
-                aria-keyshortcuts="Shift+Backspace"
-                @click="triggerRedo"
-              >
-                {{ t('admin.redoLastVoteButton') }}
-              </UButton>
-            </div>
-          </Transition>
-          <UButton
-            icon="i-tabler-copy"
-            variant="subtle"
-            color="neutral"
-            size="xs"
-            :disabled="displayOptions.length === 0 || votePhase === 'setup'"
-            @click="copyResults"
-          >
-            <span class="hidden sm:inline">{{ t('admin.copyResults') }}</span>
-          </UButton>
-          <UButton
-            :color="vote.visible ? 'success' : 'neutral'"
-            variant="subtle"
-            size="xs"
-            :aria-pressed="vote.visible"
-            :disabled="vote.open && vote.visible"
-            @click="toggleVisibility"
-          >
-            {{ vote.visible ? t('admin.visible') : t('admin.hidden') }}
-          </UButton>
-          <UButton
-            icon="i-tabler-trash"
-            variant="ghost"
-            color="error"
-            size="sm"
-            :aria-label="t('admin.deleteVote')"
-            @click="showDeleteVoteModal = true"
-          />
-        </div>
-      </div>
-    </div>
+    <AdminVoteHeader
+      :vote="vote"
+      :expanded="expanded"
+      :phase="votePhase"
+      :total-votes="totalVotes"
+      :toggling-open="isTogglingOpen"
+      :can-undo="canUndo"
+      :can-redo="canRedo"
+      :can-copy="displayOptions.length > 0 && votePhase !== 'setup'"
+      @toggle="emit('toggle')"
+      @toggle-open="toggleOpen"
+      @show-settings="showSettingsModal = true"
+      @undo="triggerUndo"
+      @redo="triggerRedo"
+      @copy="copyResults"
+      @toggle-visibility="toggleVisibility"
+      @delete="showDeleteVoteModal = true"
+    />
 
     <!-- Options -->
     <div v-show="expanded" :id="`admin-vote-panel-${vote.id}`" class="relative z-10 space-y-4 p-6">
-      <!-- Vote settings (accordion) -->
-      <div v-if="votePhase === 'setup'" class="border-default rounded-lg border">
-        <button
-          type="button"
-          class="flex w-full items-center justify-between px-4 py-3 text-left"
-          :aria-expanded="settingsOpen"
-          @click="settingsOpen = !settingsOpen"
-        >
-          <span class="text-muted text-sm font-semibold tracking-wide uppercase">
-            {{ t('admin.voteSettings') }}
-          </span>
-          <UIcon
-            name="i-tabler-chevron-down"
-            class="text-muted size-4 shrink-0 transition-transform duration-200"
-            :class="settingsOpen ? 'rotate-180' : ''"
-          />
-        </button>
-        <div
-          class="grid transition-[grid-template-rows] duration-300 ease-in-out"
-          :class="settingsOpen ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'"
-        >
-          <div class="overflow-hidden">
-            <div class="px-4 pb-4" :class="vote.open ? 'pointer-events-none opacity-60' : ''">
-              <div class="mb-4 flex flex-col gap-1">
-                <label class="text-muted text-sm font-medium" :for="`setting-slug-${vote.id}`">
-                  {{ t('admin.slug') }}
-                </label>
-                <UInput
-                  :id="`setting-slug-${vote.id}`"
-                  v-model="settingsSlug"
-                  size="sm"
-                  class="font-mono"
-                  :placeholder="t('admin.slugPlaceholder')"
-                  @blur="updateVoteSlug"
-                  @keydown.enter.prevent="updateVoteSlug"
-                />
-              </div>
-              <div class="flex flex-wrap gap-4">
-                <div class="flex min-w-40 flex-1 flex-col gap-1">
-                  <label class="text-muted text-sm font-medium" for="setting-min-votes">
-                    {{ t('admin.minimumVotes') }}
-                  </label>
-                  <UInput
-                    id="setting-min-votes"
-                    v-model="settingsMinimumVotes"
-                    type="number"
-                    inputmode="numeric"
-                    min="1"
-                    size="sm"
-                    :placeholder="t('admin.minimumVotesPlaceholder')"
-                    @blur="updateVoteSettings('minimumVotes', settingsMinimumVotes)"
-                    @keydown.enter.prevent="
-                      updateVoteSettings('minimumVotes', settingsMinimumVotes)
-                    "
-                  />
-                  <p class="text-muted text-xs">{{ t('admin.minimumVotesHelp') }}</p>
-                </div>
-                <div class="flex min-w-40 flex-1 flex-col gap-1">
-                  <label class="text-muted text-sm font-medium" for="setting-max-winners">
-                    {{ t('admin.maxWinners') }}
-                  </label>
-                  <UInput
-                    id="setting-max-winners"
-                    v-model="settingsMaxWinners"
-                    type="number"
-                    inputmode="numeric"
-                    min="1"
-                    size="sm"
-                    :placeholder="t('admin.maxWinnersPlaceholder')"
-                    @blur="updateVoteSettings('maxWinners', settingsMaxWinners)"
-                    @keydown.enter.prevent="updateVoteSettings('maxWinners', settingsMaxWinners)"
-                  />
-                  <p class="text-muted text-xs">{{ t('admin.maxWinnersHelp') }}</p>
-                </div>
-              </div>
-              <p class="text-muted mt-3 text-xs">{{ t('admin.canWinHelp') }}</p>
-              <div class="border-default mt-3 flex items-center gap-3 border-t pt-3">
-                <USwitch
-                  v-model="confettiToggle"
-                  :aria-label="t('admin.confettiEnabled')"
-                  @update:model-value="updateConfettiSetting"
-                />
-                <div>
-                  <p class="text-sm font-medium">{{ t('admin.confettiEnabled') }}</p>
-                  <p class="text-muted text-xs">{{ t('admin.confettiEnabledHelp') }}</p>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
+      <AdminVoteSetupSettings
+        v-if="votePhase === 'setup'"
+        v-model:open="settingsOpen"
+        :vote="vote"
+        :save="saveVoteSettings"
+      />
 
       <!-- Results with winners (post-close) -->
       <div
@@ -1089,202 +605,45 @@ useEventListener(window, 'beforeunload', (e: BeforeUnloadEvent) => {
         </draggable>
       </div>
 
-      <div
+      <AdminVoteShortcutHints
         v-if="vote.open && activeShortcuts.length > 0"
-        class="text-muted hidden flex-wrap items-center gap-x-4 gap-y-1 text-xs md:flex"
-      >
-        <span class="flex items-center gap-1.5">
-          <UIcon name="i-tabler-keyboard" class="size-3.5" />
-          {{ t('admin.keyboardShortcutsActive') }}
-          <span v-for="s in activeShortcuts" :key="s">
-            <kbd class="bg-muted rounded px-1 py-0.5 font-mono">{{ s }}</kbd>
-          </span>
-        </span>
-        <span class="flex items-center gap-1.5">
-          <kbd class="bg-muted rounded px-1.5 py-0.5 font-mono">⌫</kbd>
-          {{ t('admin.undoLastVote') }}
-        </span>
-        <span class="flex items-center gap-1.5">
-          <kbd class="bg-muted rounded px-1 py-0.5 font-mono">⇧</kbd>
-          <kbd class="bg-muted rounded px-1.5 py-0.5 font-mono">⌫</kbd>
-          {{ t('admin.redoLastVote') }}
-        </span>
-      </div>
+        :shortcuts="activeShortcuts"
+      />
 
-      <Teleport to="body">
-        <Transition name="vote-float">
-          <div v-if="vote.open && displayOptions.length > 0" class="md:hidden">
-            <div
-              ref="floatingBarRef"
-              class="border-default bg-default/95 fixed inset-x-4 bottom-4 z-40 rounded-2xl border p-3 shadow-lg backdrop-blur"
-            >
-              <div class="flex flex-wrap justify-center gap-2">
-                <button
-                  v-for="(option, index) in displayOptions"
-                  :key="option.id"
-                  type="button"
-                  class="focus-visible:outline-primary flex size-14 items-center justify-center rounded-xl text-base font-bold shadow-sm transition-transform duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 active:scale-95"
-                  :style="getMobileOptionButtonStyle(getOptionDisplayColor(option.color, index))"
-                  :aria-label="t('admin.incrementOption', { option: option.label })"
-                  :aria-keyshortcuts="option.shortcut ?? undefined"
-                  :title="option.label"
-                  @click="incrementAndFlash(option.id)"
-                >
-                  <span aria-hidden="true">{{ getOptionButtonText(option) }}</span>
-                </button>
+      <AdminVoteCounterBar
+        v-model:height="counterBarHeight"
+        :show="showCounterBar"
+        :options="displayOptions"
+        :can-undo="canUndo"
+        :can-redo="canRedo"
+        @increment="incrementAndFlash"
+        @undo="triggerUndo"
+        @redo="triggerRedo"
+      />
 
-                <div class="flex gap-2">
-                  <button
-                    type="button"
-                    class="bg-inverted text-inverted focus-visible:outline-primary flex size-14 items-center justify-center rounded-xl shadow-sm transition-transform duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
-                    :disabled="!canUndo"
-                    :aria-label="t('admin.undoLastVoteButton')"
-                    :title="t('admin.undoLastVoteButton')"
-                    @click="triggerUndo"
-                  >
-                    <UIcon name="i-tabler-arrow-back-up" class="size-5" aria-hidden="true" />
-                  </button>
-
-                  <button
-                    type="button"
-                    class="bg-inverted text-inverted focus-visible:outline-primary flex size-14 items-center justify-center rounded-xl shadow-sm transition-transform duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
-                    :disabled="!canRedo"
-                    :aria-label="t('admin.redoLastVoteButton')"
-                    :title="t('admin.redoLastVoteButton')"
-                    @click="triggerRedo"
-                  >
-                    <UIcon name="i-tabler-arrow-forward-up" class="size-5" aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </Transition>
-      </Teleport>
-
-      <!-- Add option -->
-      <div v-if="votePhase === 'setup'" class="pt-2">
-        <div class="flex items-center gap-2">
-          <UInput
-            v-model="newOptionLabel"
-            :placeholder="t('admin.optionPlaceholder')"
-            size="sm"
-            class="flex-1"
-            :disabled="vote.open"
-            @keydown.enter.prevent="submitAddOption"
-          />
-          <UButton
-            icon="i-tabler-plus"
-            variant="subtle"
-            size="sm"
-            :disabled="vote.open || !newOptionLabel.trim()"
-            @click="submitAddOption"
-          >
-            {{ t('admin.addOption') }}
-          </UButton>
-        </div>
-
-        <div v-if="suggestedOptionLabels.length > 0" class="mt-3 space-y-2">
-          <p class="text-muted text-xs font-medium">{{ t('voteOptions.suggestionLabel') }}</p>
-
-          <div class="flex flex-wrap gap-2">
-            <UButton
-              v-for="label in suggestedOptionLabels"
-              :key="label"
-              size="xs"
-              variant="soft"
-              color="neutral"
-              :disabled="vote.open"
-              @click="
-                () => {
-                  void addOptionWithLabel(label)
-                }
-              "
-            >
-              {{ label }}
-            </UButton>
-          </div>
-        </div>
-      </div>
+      <AdminVoteAddOption
+        v-if="votePhase === 'setup'"
+        :option-count="vote.options.length"
+        :disabled="vote.open"
+        :add="addOption"
+      />
     </div>
   </div>
 
-  <!-- Delete vote confirmation -->
-  <UModal
+  <AdminConfirmDeleteModal
     v-model:open="showDeleteVoteModal"
     :title="t('admin.deleteVote')"
-    :description="t('admin.deleteVoteConfirmMessage', { name: vote.name })"
-  >
-    <template #content>
-      <div class="p-6">
-        <h3 class="text-lg font-semibold">{{ t('admin.deleteVote') }}</h3>
-        <p class="text-muted mt-2">
-          {{ t('admin.deleteVoteConfirmMessage', { name: vote.name }) }}
-        </p>
-        <div class="mt-6 flex justify-end gap-3">
-          <UButton variant="ghost" color="neutral" @click="showDeleteVoteModal = false">
-            {{ t('admin.cancel') }}
-          </UButton>
-          <UButton color="error" @click="deleteVote">{{ t('admin.delete') }}</UButton>
-        </div>
-      </div>
-    </template>
-  </UModal>
+    :message="t('admin.deleteVoteConfirmMessage', { name: vote.name })"
+    @confirm="deleteVote"
+  />
 
-  <!-- Delete option confirmation -->
-  <UModal
+  <AdminConfirmDeleteModal
     :open="pendingDeleteOptionId !== null"
     :title="t('admin.deleteOption')"
-    :description="t('admin.deleteOptionMessage', { name: pendingDeleteOptionLabel })"
+    :message="t('admin.deleteOptionMessage', { name: pendingDeleteOptionLabel })"
     @update:open="pendingDeleteOptionId = null"
-  >
-    <template #content>
-      <div class="p-6">
-        <h3 class="text-lg font-semibold">{{ t('admin.deleteOption') }}</h3>
-        <p class="text-muted mt-2">
-          {{ t('admin.deleteOptionMessage', { name: pendingDeleteOptionLabel }) }}
-        </p>
-        <div class="mt-6 flex justify-end gap-3">
-          <UButton variant="ghost" color="neutral" @click="pendingDeleteOptionId = null">
-            {{ t('admin.cancel') }}
-          </UButton>
-          <UButton color="error" @click="executeDeleteOption">{{ t('admin.delete') }}</UButton>
-        </div>
-      </div>
-    </template>
-  </UModal>
+    @confirm="executeDeleteOption"
+  />
 
-  <!-- Settings summary -->
-  <UModal v-model:open="showSettingsModal" :title="t('admin.voteSettings')">
-    <template #content>
-      <div class="p-6">
-        <h3 class="text-lg font-semibold">{{ t('admin.voteSettings') }}</h3>
-        <dl class="mt-4 space-y-3">
-          <div class="flex justify-between gap-4">
-            <dt class="text-muted">{{ t('admin.minimumVotes') }}</dt>
-            <dd class="font-medium">
-              {{ vote.minimumVotes ?? t('admin.minimumVotesPlaceholder') }}
-            </dd>
-          </div>
-          <div class="flex justify-between gap-4">
-            <dt class="text-muted">{{ t('admin.maxWinners') }}</dt>
-            <dd class="font-medium">
-              {{ vote.maxWinners ?? t('admin.maxWinnersPlaceholder') }}
-            </dd>
-          </div>
-          <div class="flex justify-between gap-4">
-            <dt class="text-muted">{{ t('admin.confettiEnabled') }}</dt>
-            <dd class="font-medium">
-              {{ vote.confettiEnabled ? t('common.yes') : t('common.no') }}
-            </dd>
-          </div>
-        </dl>
-        <div class="mt-6 flex justify-end">
-          <UButton color="neutral" variant="subtle" @click="showSettingsModal = false">
-            {{ t('admin.close') }}
-          </UButton>
-        </div>
-      </div>
-    </template>
-  </UModal>
+  <AdminVoteSettingsModal v-model:open="showSettingsModal" :vote="vote" />
 </template>
