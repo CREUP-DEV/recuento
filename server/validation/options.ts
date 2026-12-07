@@ -1,6 +1,12 @@
 import { z } from 'zod'
 
-const shortcutField = z.string().length(1, 'requiredShortcutSingleCharacter').nullable().optional()
+// One key, so one UTF-16 unit, as `event.key` gives it. Zod's .length() counts code points since
+// 4.6, which would let an emoji such as '😀' through.
+const shortcutField = z
+  .string()
+  .refine((value) => value.length === 1, 'requiredShortcutSingleCharacter')
+  .nullable()
+  .optional()
 
 export const HEX_COLOR_RE = /^#([0-9a-fA-F]{6})$/
 

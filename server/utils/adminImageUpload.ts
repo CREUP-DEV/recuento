@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { mkdir, open, unlink } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 import type sharp from 'sharp'
+import type { Metadata } from 'sharp'
 import { logError } from './logger'
 import { apiError } from './apiErrors'
 import { getBannerUploadDir } from './bannerPaths'
@@ -46,7 +47,7 @@ function unsupportedFormatError() {
   })
 }
 
-function validateRasterMetadata(metadata: sharp.Metadata) {
+function validateRasterMetadata(metadata: Metadata) {
   // The extension says nothing: an SVG or TIFF renamed .png decodes too.
   if (!metadata.format || !ALLOWED_FORMATS.has(metadata.format)) {
     throw unsupportedFormatError()
@@ -105,7 +106,7 @@ export async function saveBannerImage({
   // Single Sharp instance — decode once for both metadata check and conversion
   const image = createImage(data, { animated: true, limitInputPixels: MAX_RASTER_PIXELS })
 
-  let metadata: sharp.Metadata
+  let metadata: Metadata
   try {
     metadata = await image.metadata()
   } catch {

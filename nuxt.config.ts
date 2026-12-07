@@ -59,7 +59,7 @@ export default defineNuxtConfig({
       include: ['better-auth/vue', 'zod'],
     },
     build: {
-      rollupOptions: {
+      rolldownOptions: {
         output: {
           manualChunks(id: string) {
             if (!id.includes('node_modules')) {
@@ -85,6 +85,22 @@ export default defineNuxtConfig({
             ) {
               return 'vendor_ui_styles'
             }
+          },
+        },
+      },
+    },
+    // nuxt-security's removeLoggers still sets `vite.esbuild.drop`, which Vite 8 ignores (its
+    // minifier is Oxc). Ask Oxc for the same thing on the client bundles; the rest of `minify`
+    // spells out what `true` means.
+    $client: {
+      build: {
+        rolldownOptions: {
+          output: {
+            minify: {
+              compress: { dropConsole: true, dropDebugger: true },
+              mangle: true,
+              codegen: true,
+            },
           },
         },
       },
