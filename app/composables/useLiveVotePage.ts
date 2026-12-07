@@ -6,6 +6,7 @@ import {
   voteAnnouncementKey,
 } from '@/utils/voteAnnouncements'
 import { isNotFoundFetchError } from '@/utils/fetchErrors'
+import type { UseVoteStreamOptions } from '@/composables/useVoteStream'
 
 // Last segment of the projector view, /<event>/<vote>/projector. Path
 // segments are English across the app (/events, /admin).
@@ -19,9 +20,14 @@ export type LiveVotePageData = PublicVoteWithEventDto
  * first load (SSR or client), one live stream (useVoteStream), winners, the
  * screen-reader status announcement and confetti on close. Throws a 404 only
  * when the vote does not exist; any other failure is left to the page to show
- * with a retry.
+ * with a retry. `options` go to useVoteStream (the projector turns off the
+ * refetch spread).
  */
-export async function useLiveVotePage(eventParam: string, voteParam: string) {
+export async function useLiveVotePage(
+  eventParam: string,
+  voteParam: string,
+  options: UseVoteStreamOptions = {}
+) {
   const { t } = useI18n()
   const localePath = useLocalePath()
   const { languageTag } = useLocaleFormatting()
@@ -38,7 +44,7 @@ export async function useLiveVotePage(eventParam: string, voteParam: string) {
 
   // Refetches on every connection, the first one included: the vote loads
   // before the stream subscribes, and an event sent in between is lost.
-  const stream = useVoteStream(voteId, eventParam)
+  const stream = useVoteStream(voteId, eventParam, options)
 
   // A retry after a failed first load. The stream may already be live, so the
   // ticket is taken before the request: a close pushed while it is in flight

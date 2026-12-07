@@ -49,10 +49,8 @@ const openVotes = computed(() => statsData.value?.data.openVotes ?? 0)
 
       <div class="border-default bg-default rounded-xl border p-6 shadow-sm">
         <div class="flex items-center gap-3">
-          <div
-            class="flex size-10 items-center justify-center rounded-lg bg-green-100 dark:bg-green-950"
-          >
-            <UIcon name="i-tabler-eye" class="size-5 text-green-600 dark:text-green-400" />
+          <div class="bg-success/10 flex size-10 items-center justify-center rounded-lg">
+            <UIcon name="i-tabler-eye" class="text-success size-5" />
           </div>
           <div>
             <p class="text-sm text-neutral-600 dark:text-neutral-400">
@@ -65,10 +63,8 @@ const openVotes = computed(() => statsData.value?.data.openVotes ?? 0)
 
       <div class="border-default bg-default rounded-xl border p-6 shadow-sm">
         <div class="flex items-center gap-3">
-          <div
-            class="flex size-10 items-center justify-center rounded-lg bg-red-100 dark:bg-red-950"
-          >
-            <UIcon name="i-tabler-live-photo" class="size-5 text-red-600 dark:text-red-400" />
+          <div class="bg-error/10 flex size-10 items-center justify-center rounded-lg">
+            <UIcon name="i-tabler-live-photo" class="text-error size-5" />
           </div>
           <div>
             <p class="text-sm text-neutral-600 dark:text-neutral-400">{{ t('admin.openVotes') }}</p>

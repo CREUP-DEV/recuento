@@ -17,9 +17,12 @@ import {
 } from '@/composables/useCountHistory'
 import { getOptionButtonText } from '@/utils/initials'
 import type {
+  AdminOptionCountDto,
   AdminPanelVote,
   AdminPanelVoteOption,
+  AdminVoteClosedDto,
   AdminVoteDto,
+  AdminVoteOpenedDto,
   ApiResponse,
 } from '~~/shared/types/api'
 
@@ -132,7 +135,7 @@ async function sendCountChange(
   const result = await counts.change(optionId, delta, async () => {
     // Only an undo waits: every other request is sent without yielding.
     if (options.gate) await countHistory.passUndoGate(optionId, options.gate)
-    const res = await $fetch<{ data: { count: number; version: number } }>(
+    const res = await $fetch<ApiResponse<AdminOptionCountDto>>(
       `/api/admin/events/${props.eventId}/votes/${props.vote.id}/options/${optionId}/${action}`,
       action === 'set-count'
         ? { method: 'POST', body: options.body, timeout: COUNT_REQUEST_TIMEOUT_MS }
@@ -276,7 +279,7 @@ async function toggleOpen() {
   // An undo still waiting for its click must not land after the open/close.
   countHistory.bumpRound()
   try {
-    const res = await $fetch<{ data: { winnerIds?: string[] } }>(
+    const res = await $fetch<ApiResponse<AdminVoteOpenedDto | AdminVoteClosedDto>>(
       `/api/admin/events/${props.eventId}/votes/${props.vote.id}/${action}`,
       { method: 'POST' }
     )
@@ -285,7 +288,12 @@ async function toggleOpen() {
       color: 'success',
     })
     umTrackEvent(action === 'open' ? 'vote_opened' : 'vote_closed', { voteId: props.vote.id })
-    if (action === 'close' && props.vote.confettiEnabled && res.data.winnerIds?.length) {
+    if (
+      action === 'close' &&
+      props.vote.confettiEnabled &&
+      'winnerIds' in res.data &&
+      res.data.winnerIds.length
+    ) {
       launchConfetti()
     }
     counts.reset()
@@ -1009,7 +1017,7 @@ useEventListener(window, 'beforeunload', (e: BeforeUnloadEvent) => {
           <span
             v-for="option in displayOptions.filter((o) => winnerIds.has(o.id))"
             :key="option.id"
-            class="inline-flex items-center gap-1.5 rounded-full bg-yellow-100 px-3 py-1 text-sm font-medium text-yellow-800 dark:bg-yellow-900/30 dark:text-yellow-300"
+            class="bg-warning/5 text-warning ring-warning/25 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-sm font-medium ring-1 ring-inset"
           >
             <UIcon name="i-tabler-trophy" class="size-3.5" />
             {{ option.label }}

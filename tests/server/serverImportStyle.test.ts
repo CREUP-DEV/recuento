@@ -145,6 +145,26 @@ describe('server import style', () => {
 
     expect(offenders).toEqual([])
   })
+
+  it('exports no server util under the name of an h3 helper', () => {
+    // server/utils still feeds the '#imports' virtual module, where a util
+    // named like an h3 helper (createEvent) silently replaces it for every
+    // module runtime that imports the helper from there.
+    const offenders = serverFiles
+      .filter((file) => file.name.startsWith('server/utils/'))
+      .flatMap((file) =>
+        [
+          ...stripComments(file.source).matchAll(
+            /\bexport\s+(?:async\s+)?(?:function\s*\*?|const|let|class)\s+([\w$]+)/g
+          ),
+        ]
+          .map((match) => match[1]!)
+          .filter((name) => name in h3)
+          .map((name) => `${file.name}: ${name}`)
+      )
+
+    expect(offenders).toEqual([])
+  })
 })
 
 describe('server import configuration', () => {

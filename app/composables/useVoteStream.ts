@@ -1,13 +1,28 @@
 import type { MaybeRef } from 'vue'
 import type { ApiResponse, PublicVoteWithEventDto } from '~~/shared/types/api'
 import { createLiveVoteState, type LiveVoteOption } from '@/utils/liveVoteState'
+import { VOTE_REFETCH_SPREAD_MS } from '@/utils/voteEventBus'
+import { useVoteEvents } from '@/composables/useVoteEvents'
 
 /** GET /api/events/:eventId/votes/:voteId */
 export type VoteStreamVoteResponse = ApiResponse<PublicVoteWithEventDto>
 
 export type VoteStreamOption = LiveVoteOption
 
-export function useVoteStream(voteId?: MaybeRef<string | null>, eventId?: MaybeRef<string | null>) {
+export interface UseVoteStreamOptions {
+  /**
+   * Spread refetches after events over the tab's share of
+   * VOTE_REFETCH_SPREAD_MS (default), so a room of phones does not reload at
+   * once. The projector turns it off: it is one screen the room watches.
+   */
+  refetchSpread?: boolean
+}
+
+export function useVoteStream(
+  voteId?: MaybeRef<string | null>,
+  eventId?: MaybeRef<string | null>,
+  { refetchSpread = true }: UseVoteStreamOptions = {}
+) {
   // Refetches the vote on every (re)connection; see createLiveVoteState.
   const state = createLiveVoteState({
     voteId: () => unref(voteId),
@@ -20,22 +35,18 @@ export function useVoteStream(voteId?: MaybeRef<string | null>, eventId?: MaybeR
       )
       return res.data
     },
+    // Read on each request: `events` is set below, and no event (so no
+    // delayed refetch) can arrive before mount.
+    refetchDelayMs: () => (refetchSpread ? events.spreadDelay(VOTE_REFETCH_SPREAD_MS) : 0),
   })
 
-  const { isConnected, connectionState, reconnect } = useSSEConnection({
-    url: () => {
-      const voteIdValue = unref(voteId)
-      return voteIdValue
-        ? `/api/sse/votes?voteId=${encodeURIComponent(voteIdValue)}`
-        : '/api/sse/votes'
-    },
-    onEvent: state.handleEvent,
-  })
+  // The tab's shared stream, never filtered by vote: the state itself drops
+  // events for other votes.
+  const events = useVoteEvents({ onEvent: state.handleEvent })
 
-  // The stream filters by id: once a failed first load is retried and the
-  // real id replaces the route slug, subscribe again with it. Before mount
-  // the first connect reads the URL anyway, so a slug that resolves while
-  // the page loads costs no extra request.
+  // Until the first load resolves a route slug to the real id, every event
+  // that names a vote is dropped as another vote's. When a retried load
+  // brings the real id, reload once to catch up on what was dropped.
   let mounted = false
   onMounted(() => {
     mounted = true
@@ -43,9 +54,11 @@ export function useVoteStream(voteId?: MaybeRef<string | null>, eventId?: MaybeR
   watch(
     () => unref(voteId),
     (next, previous) => {
-      if (mounted && next && previous && next !== previous) reconnect()
+      if (mounted && next && previous && next !== previous) void state.refetch()
     }
   )
+
+  onBeforeUnmount(state.dispose)
 
   return {
     options: state.options,
@@ -58,8 +71,8 @@ export function useVoteStream(voteId?: MaybeRef<string | null>, eventId?: MaybeR
     beginSeed: state.beginSeed,
     seed: state.seed,
     refetch: state.refetch,
-    isConnected,
-    connectionState,
-    reconnect,
+    isConnected: events.isConnected,
+    connectionState: events.connectionState,
+    reconnect: events.reconnect,
   }
 }

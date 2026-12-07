@@ -86,7 +86,7 @@ useSeoMeta({
           <span
             v-for="option in winnerOptions"
             :key="option.id"
-            class="inline-flex items-center gap-2 rounded-full bg-amber-100 px-5 py-2 text-base font-semibold text-amber-800 dark:bg-amber-900/30 dark:text-amber-300"
+            class="bg-warning/5 text-warning ring-warning/25 inline-flex items-center gap-2 rounded-full px-5 py-2 text-base font-semibold ring-1 ring-inset"
           >
             <UIcon name="i-tabler-trophy" class="size-5" aria-hidden="true" />
             {{ option.label }}

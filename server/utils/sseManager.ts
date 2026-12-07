@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { Client } from 'pg'
 import { databasePool } from '#db'
-import { logError } from './logger'
+import { logError, logWarn } from './logger'
 import type {
   VoteCountUpdateEvent,
   VoteStatusChangeEvent,
@@ -34,9 +34,39 @@ let relayFailedAttempts = 0
 
 // At an assembly the whole room shares one public IP (venue Wi-Fi NAT), so the
 // per-IP cap must leave room for every device in the hall. The process-wide cap
-// is what protects this single instance from running out of sockets.
-const MAX_CONNECTIONS_PER_IP = 500
-const MAX_TOTAL_CONNECTIONS = 3000
+// is what protects this single instance from running out of sockets. Both can be
+// changed through the environment; they are read once, when this module loads.
+export const DEFAULT_SSE_MAX_CONNECTIONS_PER_IP = 500
+export const DEFAULT_SSE_MAX_CONNECTIONS = 3000
+
+/**
+ * Reads a connection cap from `raw`, the value of the environment variable `name`.
+ * Unset gives `fallback` silently; anything but a positive integer (an empty
+ * string included) gives `fallback` and logs a warning.
+ */
+export function resolveSSEConnectionCap(
+  name: string,
+  raw: string | undefined,
+  fallback: number
+): number {
+  if (raw === undefined) return fallback
+  const value = raw.trim()
+  const parsed = /^\d+$/.test(value) ? Number(value) : Number.NaN
+  if (Number.isSafeInteger(parsed) && parsed > 0) return parsed
+  logWarn('sse.config', { variable: name, value: raw, fallback })
+  return fallback
+}
+
+const MAX_CONNECTIONS_PER_IP = resolveSSEConnectionCap(
+  'SSE_MAX_CONNECTIONS_PER_IP',
+  process.env.SSE_MAX_CONNECTIONS_PER_IP,
+  DEFAULT_SSE_MAX_CONNECTIONS_PER_IP
+)
+const MAX_TOTAL_CONNECTIONS = resolveSSEConnectionCap(
+  'SSE_MAX_CONNECTIONS',
+  process.env.SSE_MAX_CONNECTIONS,
+  DEFAULT_SSE_MAX_CONNECTIONS
+)
 const connectionsByIp = new Map<string, number>()
 let totalConnections = 0
 

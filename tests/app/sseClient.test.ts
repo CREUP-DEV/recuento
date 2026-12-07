@@ -1,93 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { makeSSEClient } from '@/composables/useSSEConnection'
-
-// useSSEConnection() reads `import.meta.server`, which Nuxt's types declare.
-// This tsconfig has no Nuxt types; makeSSEClient itself never reads it.
-declare global {
-  interface ImportMeta {
-    server?: boolean
-  }
-}
-
-type Listener = (e: { data: string }) => void
+import {
+  FakeEventSource,
+  fakeEventSource,
+  installFakeSSEBrowser,
+  type FakeDocument,
+  type FakeTarget,
+} from '../helpers/fakeEventSource'
 
 let sources: FakeEventSource[] = []
-
-class FakeEventSource {
-  listeners = new Map<string, Listener[]>()
-  onerror: (() => void) | null = null
-  closed = false
-  constructor(public url: string) {
-    sources.push(this)
-  }
-  addEventListener(name: string, fn: Listener) {
-    this.listeners.set(name, [...(this.listeners.get(name) ?? []), fn])
-  }
-  emit(name: string, data = '{}') {
-    for (const fn of this.listeners.get(name) ?? []) fn({ data })
-  }
-  fail() {
-    this.onerror?.()
-  }
-  close() {
-    this.closed = true
-  }
-}
-
-type BrowserListener = (e?: { persisted?: boolean }) => void
-
-/**
- * Mirrors EventTarget: adding the same function twice keeps one copy, and
- * removing needs the very function that was added, so a leaked listener
- * stays visible to the assertions.
- */
-class FakeTarget {
-  listeners = new Map<string, Set<BrowserListener>>()
-  addEventListener(name: string, fn: BrowserListener) {
-    const set = this.listeners.get(name) ?? new Set()
-    set.add(fn)
-    this.listeners.set(name, set)
-  }
-  removeEventListener(name: string, fn: BrowserListener) {
-    const set = this.listeners.get(name)
-    if (!set) return
-    set.delete(fn)
-    if (set.size === 0) this.listeners.delete(name)
-  }
-  /** Event names with at least one listener, sorted. */
-  names() {
-    return [...this.listeners.keys()].sort()
-  }
-  count() {
-    let total = 0
-    for (const set of this.listeners.values()) total += set.size
-    return total
-  }
-  /** The single listener for `name`; throws if there is none or several. */
-  only(name: string) {
-    const set = this.listeners.get(name)
-    if (!set || set.size !== 1) {
-      throw new Error(`expected one ${name} listener, found ${set?.size ?? 0}`)
-    }
-    const [fn] = set
-    return fn!
-  }
-}
-
-class FakeDocument extends FakeTarget {
-  visibilityState = 'visible'
-}
-
 let windowStub: FakeTarget
 let documentStub: FakeDocument
 
 let client: ReturnType<typeof makeSSEClient> | null = null
 
-function source(index: number) {
-  const found = sources[index]
-  if (!found) throw new Error(`no EventSource #${index}`)
-  return found
-}
+const source = fakeEventSource
 
 function setup() {
   const states: boolean[] = []
@@ -124,12 +51,8 @@ beforeEach(() => {
   vi.spyOn(Math, 'random').mockReturnValue(0.5)
   // Pin the clock too: nothing below may depend on the real date.
   vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
-  sources = []
-  windowStub = new FakeTarget()
-  documentStub = new FakeDocument()
-  vi.stubGlobal('EventSource', FakeEventSource)
-  vi.stubGlobal('window', windowStub)
-  vi.stubGlobal('document', documentStub)
+  ;({ windowStub, documentStub } = installFakeSSEBrowser())
+  sources = FakeEventSource.instances
 })
 
 afterEach(() => {
@@ -234,14 +157,64 @@ describe('makeSSEClient', () => {
     }
   })
 
-  it('restarts at once when the browser comes back online', () => {
+  it('restarts after a random 0-2 s when the browser comes back online', () => {
     setupConnected()
     source(0).fail()
     expect(sources).toHaveLength(1)
     fireWindow('online')
-    expect(sources, 'online restarts at once').toHaveLength(2)
+    expect(sources, 'online waits for its jitter').toHaveLength(1)
+    // Math.random() is 0.5: half of the 2 s window. The 1 s backoff armed by
+    // the error would fire at the same moment; online replaces it.
+    vi.advanceTimersByTime(999)
+    expect(sources).toHaveLength(1)
+    vi.advanceTimersByTime(1)
+    expect(sources, 'restarted after the jitter').toHaveLength(2)
     vi.advanceTimersByTime(5_000)
     expect(sources, 'no extra reconnect from the cancelled backoff timer').toHaveLength(2)
+  })
+
+  it('spreads the online restart up to 2 s', () => {
+    vi.mocked(Math.random).mockReturnValue(0.999)
+    setupConnected()
+    fireWindow('online')
+    vi.advanceTimersByTime(1_997)
+    expect(sources, 'still waiting near the top of the window').toHaveLength(1)
+    vi.advanceTimersByTime(1)
+    expect(sources).toHaveLength(2)
+  })
+
+  it('restarts a connection that looks fresh when the browser comes back online', () => {
+    setupConnected()
+    fireWindow('online')
+    vi.advanceTimersByTime(1_000)
+    expect(source(0).closed, 'a socket that died while offline is not trusted').toBe(true)
+    expect(sources).toHaveLength(2)
+  })
+
+  it('cancels the online restart when a connection lands during the wait', () => {
+    const { states } = setupConnected()
+    source(0).fail()
+    vi.advanceTimersByTime(1_000)
+    // The backoff reopened it; `online` fires (twice) before it connects.
+    expect(sources).toHaveLength(2)
+    fireWindow('online')
+    fireWindow('online')
+    source(1).emit('connected')
+    vi.advanceTimersByTime(5_000)
+    expect(sources, 'online restart cancelled').toHaveLength(2)
+    expect(source(1).closed).toBe(false)
+    expect(states.at(-1)).toBe(true)
+  })
+
+  it('does not reconnect twice when the socket errors during the online wait', () => {
+    // Backoff 1.2 s, online jitter 1.8 s: without the guard the backoff would
+    // reopen the stream and the online restart would drop it again.
+    vi.mocked(Math.random).mockReturnValue(0.9)
+    setupConnected()
+    fireWindow('online')
+    source(0).fail()
+    vi.advanceTimersByTime(5_000)
+    expect(sources, 'only the online restart reopened it').toHaveLength(2)
   })
 
   it('restarts on visibilitychange only when the connection is stale', () => {
@@ -294,6 +267,7 @@ describe('makeSSEClient', () => {
     online()
     pageshow({ persisted: true })
     visibilitychange()
+    vi.advanceTimersByTime(5_000)
     expect(sources, 'late browser events open nothing').toHaveLength(1)
   })
 
@@ -307,17 +281,18 @@ describe('makeSSEClient', () => {
     expect(windowStub.count() + documentStub.count(), 'no duplicate listeners').toBe(3)
     source(1).emit('connected')
     fireWindow('online')
+    vi.advanceTimersByTime(2_000)
     expect(sources, 'reattached online listener works').toHaveLength(3)
   })
 
   it('passes parsed event data through and survives malformed data', () => {
     const received: Array<[string, unknown]> = []
     client = makeSSEClient({
-      url: () => '/api/sse/votes?voteId=v1',
+      url: () => '/api/sse/votes?t=1',
       onEvent: (type, data) => received.push([type, data]),
     })
     client.connect()
-    expect(source(0).url).toBe('/api/sse/votes?voteId=v1')
+    expect(source(0).url).toBe('/api/sse/votes?t=1')
     source(0).emit('connected', '{"clientId":"c"}')
     source(0).emit('vote-closed', 'not json')
     source(0).emit('vote-closed', '{"voteId":"v1"}')

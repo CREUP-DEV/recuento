@@ -37,8 +37,8 @@ Current admin scope: events (name, dates, banner, visibility), votes (open/close
 app/
   components/       Vue components (AppHeader, EventCard, VoteChart, etc.)
   assets/icons/     Local icon collection `recuento` (flags)
-  utils/            Client helpers (initials, voteKeyboard, localVoteState, eventDates, localeDates, fetchErrors, errorDescriptions, liveVoteState, voteRefetchGuard, voteAnnouncements, optionColorDefaults); auto-imported, so export names must be distinctive
-  composables/      Shared Vue composables (useAuth, useVoteStream, useLiveVotePage, etc.)
+  utils/            Client helpers (initials, voteKeyboard, localVoteState, eventDates, localeDates, fetchErrors, errorDescriptions, liveVoteState, activeVoteEvents, voteEventBus, delayedRefetch, voteRefetchGuard, voteAnnouncements, optionColorDefaults); auto-imported, so export names must be distinctive
+  composables/      Shared Vue composables (useAuth, useVoteEvents, useVoteStream, useLiveVotePage, useActiveVote, etc.)
   pages/            Route pages (public: index, events/, [eventId]/, [eventId]/[voteId]/index + projector, local; admin: admin/)
   app.config.ts     Nuxt UI icon remap (Lucide → Tabler)
   layouts/          default.vue + admin.vue
@@ -47,7 +47,7 @@ server/
   api/              Nitro route handlers (admin/** protected, public routes, SSE)
   handlers/         admin-auth.ts (global admin middleware)
   routes/           Non-API server routes (auth, health)
-  utils/            All server helpers (auth, logger, sseManager, voteCounting, voteLifecycle, voteOptionMutations, slug, dbErrors, bannerPaths, bannerCleanup, etc.)
+  utils/            All server helpers (auth, logger, sseManager, sseStream, voteCounting, voteLifecycle, eventMutations, voteMutations, voteOptionMutations, eventBanner, slug, dbErrors, bannerPaths, bannerCleanup, etc.)
   db/               schema.ts, index.ts (Drizzle client)
 shared/
   utils/            config.ts, winnerCalculation.ts, votePresentation.ts, optionVersions.ts (mergeOptionsByVersion)
@@ -57,7 +57,7 @@ i18n/locales/       es.json, en.json
 drizzle/            Migrations
 ops/                migrate.mjs, start.mjs
 scripts/            verify.mjs (the pre-deploy gate), build-ops.mjs (bundles ops/*.mjs into dist/ops for the image)
-tests/              Vitest suites (tests/app, tests/server, tests/shared, tests/ops), helpers/h3.ts and helpers/fakeDb.ts
+tests/              Vitest suites (tests/app, tests/server, tests/shared, tests/ops), helpers/h3.ts, helpers/fakeDb.ts and helpers/fakeEventSource.ts
 deploy/             Deployment templates (NGINX vhost and maintenance page)
 docker-compose.production.example.yml
 ```
@@ -89,7 +89,7 @@ docker-compose.production.example.yml
 
 ### Route Handler Size
 
-`server/api/**` files should primarily: parse params, validate input (Zod), enforce auth if needed, call DB query, return JSON payload. If handler exceeds ~50 lines, extract to `server/utils/` (as `voteCounting.ts`, `voteLifecycle.ts` and `voteOptionMutations.ts` do for the vote handlers).
+`server/api/**` files should primarily: parse params, validate input (Zod), enforce auth if needed, call DB query, return JSON payload. If handler exceeds ~50 lines, extract to `server/utils/` (as `voteCounting.ts`, `voteLifecycle.ts`, `eventMutations.ts`, `voteMutations.ts`, `voteOptionMutations.ts` and `eventBanner.ts` do for the event and vote handlers).
 
 ### Response Envelopes
 
@@ -97,7 +97,7 @@ docker-compose.production.example.yml
 - Every list carries at least `meta.total` (`/api/events`, `/api/admin/events`; `/api/admin/access` adds `active` and `env`).
 - Deletes answer 204 with no body (`setResponseStatus(event, 204); return null`).
 - `GET /api/admin/session` is a deliberate exception: it returns a bare `{ authenticated, envAdmin }`, which `app/middleware/admin-auth.global.ts` reads.
-- Response DTO types live in `shared/types/api.ts` (`ApiResponse<T>`, `ApiListResponse<T, M>`, `*Dto`, `AdminPanel*`), derived with `import type` from the server builders (`publicDtos.ts` return types, Drizzle `$inferSelect` rows) and wrapped in `JsonSerialized<T>` (dates become strings). Type `$fetch`/`useFetch` with them instead of writing response interfaces by hand. Nuxt auto-imports `shared/types`, so keep the names distinctive and still import them explicitly.
+- Response DTO types live in `shared/types/api.ts` (`ApiResponse<T>`, `ApiListResponse<T, M>`, `*Dto`, `AdminPanel*`), derived with `import type` from the server builders (`publicDtos.ts` return types, Drizzle `$inferSelect` rows) and wrapped in `JsonSerialized<T>` (dates become strings). Type `$fetch`/`useFetch` with them instead of writing response interfaces by hand. Nuxt auto-imports `shared/types`, so keep the names distinctive and still import them explicitly. The count routes (increment, decrement, set-count) answer `AdminOptionCountDto`, open `AdminVoteOpenedDto` and close `AdminVoteClosedDto` (the vote row plus `winnerIds`), all derived from the `voteCounting.ts` / `voteLifecycle.ts` return types; `tests/shared/apiTypes.test.ts` pins them at the type level (checked by `tsc -p tsconfig.scripts.json`).
 
 ### Admin Auth
 
@@ -113,25 +113,26 @@ docker-compose.production.example.yml
 
 - Real-time updates use the in-process EventEmitter in `server/utils/sseManager.ts`, also relayed through PostgreSQL `LISTEN/NOTIFY` (channel `recuento_sse`, started by `server/plugins/sse-listener.ts`; an instance skips its own notifications). The listener uses its own `pg.Client` built from the pool's options, outside the pool, so each instance opens up to `DATABASE_MAX_CONNECTIONS + 1` connections. On `error`/`end` it logs once and reconnects with jittered backoff (1 s doubling to 30 s), never with two clients at once and never after shutdown started. Notifications from other instances sent while it is down are lost; local delivery keeps working.
 - Admin vote mutations (increment, decrement, set-count, open, close) emit events after DB write.
-- The SSE endpoint at `/api/sse/votes` pushes updates to connected clients.
-- Clients can filter by `?voteId=` query param.
-- Every 20 s the stream sends a named `ping` event, not an SSE comment: comments never reach page scripts. The client (`makeSSEClient` in `app/composables/useSSEConnection.ts`) treats 50 s without any event as a dead connection and reconnects, and also reconnects at once on `online`, on `pageshow` from the back/forward cache and when a stale tab becomes visible. Keep the client timeout above two ping intervals.
-- Events sent while a client was disconnected are lost: pages that only react to events reload their data in `onReconnect`.
-- Connection caps live in `sseManager.ts`: 500 per IP (a whole assembly room shares one NAT IP) and 3000 per process. A public page holds two streams per tab (the `useActiveVote` singleton plus the page's own), so 500 per IP is about 250 tabs; the projector page holds one. Validate the request before `trackSSEConnection`, and release the slot exactly once (client close or shutdown).
+- The SSE endpoint at `/api/sse/votes` pushes updates to connected clients. Its logic lives in `server/utils/sseStream.ts` (`openVotesSSEStream`); `server/api/sse/votes.get.ts` only wraps it. Order: client IP, take a slot with `trackSSEConnection` (429), headers, the `connected` frame, then pings. It takes no filter: every client gets every vote event and filters on its own side.
+- Every 20 s the stream sends a named `ping` event, not an SSE comment: comments never reach page scripts. The client (`makeSSEClient` in `app/composables/useSSEConnection.ts`) treats 50 s without any event as a dead connection and reconnects. It also reconnects on `pageshow` from the back/forward cache and when a stale tab becomes visible, and on `online` after a random 0-2 s (so a room of phones does not reconnect in the same instant): that wait replaces any pending backoff, and a `connected` during it cancels it. Keep the client timeout above two ping intervals.
+- One stream per tab: every page and composable listens through the shared bus (`useVoteEvents`, below); `tests/app/liveStreamSource.test.ts` keeps `new EventSource` in `makeSSEClient` and `makeSSEClient(` in `useVoteEvents.ts` only. Public pages, the projector and `/admin/events/[id]` hold one stream; other admin pages hold none. Navigation keeps the same stream.
+- Events sent while a client was disconnected are lost: pages reload their data on every real `connected` (the first one included, which covers the gap between the SSR load and the subscription) and skip a replayed one (`isReplayedVoteConnection`), since their own load is newer. The gap guards (`liveVoteState`, `activeVoteEvents`) reload on replays too and never read `replay`.
+- Slow consumers: after every write (event or ping), more than `SSE_MAX_BUFFERED_BYTES` (256 KiB) unsent destroys the response. NGINX does not buffer `/api/sse/`, so a phone that went to sleep would otherwise back up into Node's memory.
+- Connection caps live in `sseManager.ts`: 500 per IP (a whole assembly room shares one NAT IP) and 3000 per process by default, configurable through `SSE_MAX_CONNECTIONS_PER_IP` and `SSE_MAX_CONNECTIONS` (positive integers, read once at startup; an empty or invalid value falls back to the default with an `sse.config` warning, an unset one silently). With one stream per tab, 500 per IP is about 500 tabs. Do everything that can throw before `trackSSEConnection`, and release the slot exactly once: on client close, response close, shutdown, a failed write, a slow-consumer drop, and at once for a client that was already gone before the stream opened.
 
 ### Rate Limiting
 
 - nuxt-security keys its limiter on client IP plus the matched route rule. The global bucket is sized for a room behind one IP (12000 requests per 5 minutes).
-- `/api/admin/**` (session-gated, one request per +1/-1) and `/api/sse/**` (bounded by the connection caps) run with `rateLimiter: false`. Intervals must be numbers in milliseconds.
+- `/api/admin/**` (session-gated, one request per +1/-1) and `/api/sse/**` (bounded by the connection caps) run with `rateLimiter: false`. Public reads deliberately stay in the global bucket. Intervals must be numbers in milliseconds.
 
 ### Error Handling
 
 - Throw `apiError(statusCode, key, { params?, data? })` (`server/utils/apiErrors.ts`), never plain errors. `key` is one of `API_ERROR_KEYS` (`shared/constants/apiErrors.ts`); it goes out as the message and as `data.messageKey`. The server never sends user-facing text: add the key to `shared/constants/apiErrors.ts` and its text to `apiErrors.*` in both `i18n/locales/*.json`.
-- A PostgreSQL unique violation is matched by constraint name with `isUniqueViolation(error, constraint)` (`server/utils/dbErrors.ts`, which looks through drizzle's `cause` wrapper) and answered with a 409 key: duplicate slugs give `eventSlugTaken` / `voteSlugTaken`, duplicate shortcuts `duplicateAccessShortcut`. Slug regeneration runs inside the transaction that holds its advisory lock.
+- A PostgreSQL unique violation is matched by constraint name with `isUniqueViolation(error, constraint)` (`server/utils/dbErrors.ts`, which looks through drizzle's `cause` wrapper) and answered with a 409 key: duplicate slugs give `eventSlugTaken` / `voteSlugTaken`, duplicate shortcuts `duplicateAccessShortcut`. Slug regeneration runs inside the transaction that holds its advisory lock. Lock order is events, then the open-vote advisory lock, then votes, then options. A new vote locks its event row `FOR SHARE` inside its transaction, and option create, update, reorder and delete lock their vote `FOR NO KEY UPDATE` (404 `voteNotFound` if it was deleted, 409 `optionChangeWhileOpen` if it opened since the lookup), so structural changes on one vote run one at a time and cannot deadlock on the option rows they renumber. `deleteEvent` soft-deletes the event row, takes the open-vote advisory lock (`OPEN_VOTE_LOCK_KEY` in `voteLifecycle.ts`, so a vote opened at the same moment is closed and broadcast) and then soft-deletes its votes, all in one transaction. Event and vote PATCHes only update rows that are not deleted: losing the race with a delete answers 404.
 - Event date validation (`server/validation/events.ts`) reads naive values as wall-clock time in `APP_TIME_ZONE` and values with an offset as instants; it never depends on the process TZ.
 - nuxt-security's `xssValidator` is off: it rejected legitimate labels such as `A -> B` with a bare 400. Zod validates input and Vue escapes output.
 - Read request bodies with `readValidatedJsonBody(event, schema)`: a failed validation answers 400 (a ZodError thrown from a handler becomes a 500). Zod messages in `server/validation/*` are API error keys, so the first one becomes the `messageKey`.
-- `createError` with a plain internal message is only for responses no UI displays (SSE filter, `/health`).
+- `createError` with a plain internal message is only for responses no UI displays (the SSE connection cap's 429, `/health`).
 
 ### Audit Log
 
@@ -164,17 +165,22 @@ Never edit existing migration files.
 
 ## Frontend Composables — Use These, Do Not Reinvent
 
-### useSSEConnection
+### useVoteEvents
 
-Per-component SSE connection (`makeSSEClient` underneath). Exposes `isConnected` and `connectionState` (`connecting` / `connected` / `reconnecting`), reconnects with exponential backoff plus the watchdog described under SSE, and calls `onReconnect` after a drop.
+The tab's one vote stream (`app/composables/useVoteEvents.ts` over `createVoteEventBus` in `app/utils/voteEventBus.ts`, with `makeSSEClient` underneath). `useVoteEvents({ onEvent, onReconnect?, onConnectionChange? })` subscribes in `onMounted` only (so SSR and hydration agree and a caller can seed during setup) and unsubscribes on unmount; it returns `isConnected`, `connectionState` (`connecting` / `connected` / `reconnecting`), `reconnect` (restarts the shared stream: the retry button) and `spreadDelay(maxMs)`. Outside a component use `subscribeToVoteEvents`. The bus:
+
+- Opens the stream on the first subscriber and closes it 1 s after the last one leaves, so vote page → projector (which changes layout) reuses it.
+- Hands every subscriber the same parsed payload (read-only); a subscriber that throws is logged and does not stop the others.
+- Gives a subscriber that joins while the stream is up a replayed `connected` carrying `{ replay: true }` (a microtask later); one that joins while connecting waits for the real one. `onReconnect` fires only on a real reconnection after that subscriber saw a connection.
+- `spreadDelay(maxMs)` is this tab's fixed random share of `maxMs`. Public pages wait `spreadDelay(VOTE_REFETCH_SPREAD_MS)` (1 s) before event-triggered reloads, through `createDelayedRefetch` (`app/utils/delayedRefetch.ts`: one timer, requests merge while it is pending, a delay of 0 runs at once), so a room of phones does not send the same GET together. Admin pages never wait.
 
 ### useVoteStream
 
-SSE composable for real-time vote updates, built on `useSSEConnection` and `createLiveVoteState` (`app/utils/liveVoteState.ts`). It exposes `open`, `settings` (minimumVotes, maxWinners, confettiEnabled), `details`, `options`, `beginSeed`, `seed` and `reconnect`. A caller that reloads on its own (the retry after a failed first load in `useLiveVotePage`) takes a ticket with `beginSeed()` before the request and passes it to `seed(snapshot, ticket)`, so a push that lands while the request is in flight wins. Counts merge by version; the non-versioned fields go through `createVoteRefetchGuard` (`app/utils/voteRefetchGuard.ts`), so a refetch sent before a push never overwrites it. It refetches on every connection, the first one included, so an open or close that lands between the page's first fetch and the subscription is never lost. Show its `connectionState` with `LiveConnectionStatus`, which only warns that results may be out of date once an outage lasts 8 s and then offers a retry button (`retry` event → `reconnect`).
+Real-time state of one vote, built on `useVoteEvents` and `createLiveVoteState` (`app/utils/liveVoteState.ts`). It exposes `open`, `settings` (minimumVotes, maxWinners, confettiEnabled), `details`, `options`, `beginSeed`, `seed`, `refetch` and `reconnect`. It listens to the unfiltered shared stream and drops other votes' events itself. A caller that reloads on its own (the retry after a failed first load in `useLiveVotePage`) takes a ticket with `beginSeed()` before the request and passes it to `seed(snapshot, ticket)`, so a push that lands while the request is in flight wins. Counts merge by version; the non-versioned fields go through `createVoteRefetchGuard` (`app/utils/voteRefetchGuard.ts`), so a refetch sent before a push never overwrites it. The first `connected` it sees (real or replayed) refetches at once, so an open or close that lands between the page's first fetch and the subscription is never lost; later connections, `vote-closed` and `content-changed` refetch after `spreadDelay(VOTE_REFETCH_SPREAD_MS)` unless the third argument is `{ refetchSpread: false }`, and `content-changed` for another event is ignored once the vote's event is known. When the vote id changes (a retry resolves a slug to the real id) it refetches; on unmount it drops a pending refetch and ignores later responses. Show its `connectionState` with `LiveConnectionStatus`, which only warns that results may be out of date once an outage lasts 8 s and then offers a retry button (`retry` event → `reconnect`).
 
 ### useLiveVotePage
 
-Shared by the public vote page and the projector: first load, one `useVoteStream`, winners and threshold marks, the sr-only `role="status"` announcement (opened, closed, closed with winners; never per count change) and confetti on close. Throws 404 only when the request answered 404.
+Shared by the public vote page and the projector: first load, one `useVoteStream`, winners and threshold marks, the sr-only `role="status"` announcement (opened, closed, closed with winners; never per count change) and confetti on close. Throws 404 only when the request answered 404. Its third argument goes to `useVoteStream`: the projector passes `{ refetchSpread: false }`, since it is the one screen the room watches.
 
 ### useApiErrorMessage
 
@@ -182,7 +188,7 @@ Shared by the public vote page and the projector: first load, one `useVoteStream
 
 ### useActiveVote
 
-Module-level singleton SSE connection. Shares one connection across all consumers on the same tab. Loads `/api/votes/active` at mount and reloads it on every connection (the first one included, which also retries a failed first load) and on `vote-status-change` events; a failed load keeps the last known active vote.
+The vote open right now, shared by every consumer of the tab (`AppHeader`, `BackToLiveButton`, the home banner): a module-level sync (`createActiveVoteSync` in `app/utils/activeVoteEvents.ts`) on the shared bus, started by the first mounted consumer and stopped by the last. It returns `activeVote`, `isLoading`, `hasLoaded` and `refresh`. It loads `/api/votes/active` at mount (the only load when the server refuses the stream with 429) and again on the first `connected`; later connections and an opened vote reload after the spread delay. A close of the active vote clears it with no request (only one vote can be open), and the refetch guard drops any response sent before it. A close that arrives while a load is in flight and before the sync holds that vote is remembered, so that load cannot bring the closed vote back; with nothing loaded and no load in flight, a close retries the load. `content-changed` reloads only for the active vote or its event, or before the first successful load; counts and winners are not kept. A failed load keeps the last known active vote. `hasLoaded` turns true after a successful load and back to false when the last consumer unmounts: the home page shows its own SSR `useFetch` data until then.
 
 ### useAuth
 
@@ -200,6 +206,22 @@ Nuxt 4 resets a `useFetch` `data` to its default when a refresh fails. `useLastG
 
 Language switcher items built from `LOCALE_DEFINITIONS`, used by `AppHeader` and the admin layout.
 
+### useConfetti
+
+`launchConfetti()` fires the close celebration (`canvas-confetti`, loaded on first use). It does nothing on the server or with `prefers-reduced-motion: reduce`. `useLiveVotePage` calls it when the vote closes with winners and `confettiEnabled`.
+
+### useListFlipAnimation
+
+FLIP animation for reordered option lists: bind `listContainerRef` to the list, give each row `data-option-id`, and wrap the change in `animateLayoutChange(mutate)`. It measures the rows before and after and slides them from their old position (220 ms), with no animation under `prefers-reduced-motion: reduce`. Used by `AdminVotePanel`.
+
+### useLocalVote
+
+State of the offline counter on `/local`, kept in `localStorage` (`recuento-local-vote`) and validated on every read, other tabs' writes included, through `app/utils/localVoteState.ts` (invalid data falls back to the defaults): options, counts, undo/redo history, shortcuts, minimum votes and max winners. Counts change only while the vote is open; a reorder or a set count clears the history.
+
+### useSocials
+
+The CREUP social links (label through i18n, Tabler icon, URL) shown by `AppFooter`.
+
 ### Error and empty states
 
 - Detail pages throw a 404 only when the request answered 404 (`isNotFoundFetchError` in `app/utils/fetchErrors.ts`); any other failure renders `ErrorState` with a retry. List pages and the dashboard show `ErrorState` instead of an empty state or zeros when nothing loaded.
@@ -208,7 +230,7 @@ Language switcher items built from `LOCALE_DEFINITIONS`, used by `AppHeader` and
 ### Images and theme
 
 - Logo and banners are plain `<img>` with `width` and `height`. `@nuxt/image` is not installed: its `NuxtImg` (also behind Nuxt UI's `UColorModeImage`) adds an inline `onerror` during SSR that the CSP blocks, and the module serves a public sharp-backed `/_ipx/**` resizer. `tests/app/publicImages.test.ts` keeps it out of `package.json` and `nuxt.config.ts` and those components out of `app/`. Decorative banners use `alt=""`.
-- `--ui-success`, `--ui-warning` and `--ui-error` are the 700 shades in light mode and 400 in dark: use the semantic utilities (`text-success`, `ring-warning`) instead of fixed green or amber shades. `html` sets `font-feature-settings: "lnum"`.
+- `--ui-success`, `--ui-warning` and `--ui-error` are the 700 shades in light mode and 400 in dark: use the semantic utilities (`text-success`, `ring-warning`) instead of fixed green or amber shades; `tests/app/statusColors.test.ts` fails on any fixed red, orange, amber, yellow, lime, green or emerald text shade in `app/`. Winner chips use `bg-warning/5 text-warning ring-1 ring-warning/25 ring-inset`. `html` sets `font-feature-settings: "lnum"`.
 - Option text colour on its button is chosen by WCAG contrast ratio (`shared/utils/votePresentation.ts`). Options without a colour are coloured by index modulo the length of `DEFAULT_OPTION_COLORS`, so never reorder it. Appending still changes the default of colourless options at an index at or past the old length: going from 4 to 8 colours moved index 4 to 7 from the cycled green, red, yellow and blue to the new colours. Options created before that stored the old cycled colour, so the reset-colour button also treats that old cycled default as the default.
 
 ### Projector mode
@@ -243,7 +265,7 @@ Never redirect from a modal form. Use `refresh()` instead.
 ### Banner Upload
 
 - Max 5 MB, sent as the multipart part named `file`. The format is checked from the decoded content (sharp metadata: jpeg, png, gif, webp or AVIF), not the extension: an SVG renamed `.png` gets `bannerUnsupportedFormat`, a non-image `bannerInvalidFile`.
-- Cropped (cover) to 1400×400 without enlargement, converted to WebP and stored as `event-<event id>-<first 12 hex of its SHA-256>.webp`. A file is written once (created exclusively): an existing name already holds that content and is never rewritten. After the DB update the replaced file is deleted only when no other non-deleted event references it (`deleteBannerFileIfUnused` in `server/utils/bannerCleanup.ts`, which keeps the file if the check fails). Older slug-based names are still served. The event PATCH only accepts `banner: null`; new banners go through `POST .../banner`.
+- Cropped (cover) to 1400×400 without enlargement, converted to WebP and stored as `event-<event id>-<first 12 hex of its SHA-256>.webp`. A file is written once (created exclusively): an existing name already holds that content and is never rewritten. After the DB update the replaced file is deleted only when no other non-deleted event references it (`deleteBannerFileIfUnused` in `server/utils/bannerCleanup.ts`, which keeps the file if the check fails). Older slug-based names are still served. `replaceEventBanner` (`server/utils/eventBanner.ts`) stores the file, updates the row, deletes the new file if the update fails and the replaced one once it succeeds. The event PATCH only accepts `banner: null`; new banners go through `POST .../banner`.
 - Served by `server/routes/banners/[filename].ts`: 304 from `stat` alone, otherwise read with `readFile` (a read that fails after the `stat` answers 404 `bannerNotFound` without cache headers), `Cache-Control: public, max-age=31536000, immutable` (a stored name never gets new content). `server/utils/bannerPaths.ts` holds the sharp-free path helpers; `adminImageUpload.ts` loads sharp lazily (`cache(false)`, `concurrency(1)`), so serving banners never loads it.
 - Stored in `public/banners/` by default.
 - In production, persist banners via `APP_BANNERS_DIR` (for example `/app/data/banners`) mounted to the same container path.
@@ -276,7 +298,7 @@ Never redirect from a modal form. Use `refresh()` instead.
 
 - Use `@/` for app-layer imports (`app/**`).
 - Use `~~/` for root/shared imports (`shared/**`).
-- Server: Nitro auto-imports are off (`nitro.imports.autoImport: false`), so every server file imports what it uses: h3 helpers from `'h3'`, `defineNitroPlugin` and other runtime helpers from `'nitropack/runtime'`, `apiError` / `readValidatedJsonBody` from `'#server-utils/apiErrors'`. An import that leaves its directory uses an alias (`#db`, `#db/schema`, `#server-utils/<module>`, `#validation/<module>`, `~~/shared/...`); relative imports only between files of the same directory. `#server-utils` and `#validation` have no index file. `server/db/schema.ts` stays alias-free because drizzle-kit loads it directly. The aliases are declared in `nitro.alias`, the top-level `alias` (the app tsconfig typechecks handlers through typed `$fetch` routes) and `vitest.config.ts`; `tests/server/serverImportStyle.test.ts` checks they agree and that the rules hold.
+- Server: Nitro auto-imports are off (`nitro.imports.autoImport: false`), so every server file imports what it uses: h3 helpers from `'h3'`, `defineNitroPlugin` and other runtime helpers from `'nitropack/runtime'`, `apiError` / `readValidatedJsonBody` from `'#server-utils/apiErrors'`. An import that leaves its directory uses an alias (`#db`, `#db/schema`, `#server-utils/<module>`, `#validation/<module>`, `~~/shared/...`); relative imports only between files of the same directory. `#server-utils` and `#validation` have no index file. `server/db/schema.ts` stays alias-free because drizzle-kit loads it directly. The aliases are declared in `nitro.alias`, the top-level `alias` (the app tsconfig typechecks handlers through typed `$fetch` routes) and `vitest.config.ts`; `tests/server/serverImportStyle.test.ts` checks they agree and that the rules hold. `server/utils` still feeds the `#imports` virtual module, so no export there may reuse an h3 helper name (it would replace the helper there; the event creation util is `createAdminEvent`, not `createEvent`); the same test checks it.
 - `app/app.config.ts` is bundled into the server too: keep it a plain object (`satisfies AppConfigInput`), never a bare `defineAppConfig(...)` call, which would crash the built server at boot.
 
 ### Keep Related Files Updated

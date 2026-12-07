@@ -12,6 +12,7 @@ interface FakeClient extends EventEmitter {
 const mocks = vi.hoisted(() => ({
   query: vi.fn(),
   logError: vi.fn(),
+  logWarn: vi.fn(),
   poolOptions: { connectionString: 'postgres://test', max: 10 },
   clients: [] as FakeClient[],
   /** Runs on each new listener client before the module uses it (to script failures). */
@@ -22,7 +23,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('~~/server/db', () => ({
   databasePool: { query: mocks.query, options: mocks.poolOptions },
 }))
-vi.mock('~~/server/utils/logger', () => ({ logError: mocks.logError }))
+vi.mock('~~/server/utils/logger', () => ({ logError: mocks.logError, logWarn: mocks.logWarn }))
 vi.mock('pg', async () => {
   const { EventEmitter: Emitter } = await import('node:events')
   class Client extends Emitter {
@@ -91,12 +92,20 @@ beforeEach(async () => {
   mocks.query.mockReset()
   mocks.query.mockResolvedValue({ rows: [] })
   mocks.logError.mockReset()
+  mocks.logWarn.mockReset()
   mocks.clients.length = 0
   mocks.setupClient = null
-  // Caps, subscribers and listener state live at module level: reload it.
-  vi.resetModules()
-  sse = await import('~~/server/utils/sseManager')
+  // The defaults, whatever the machine running the tests has set.
+  vi.stubEnv('SSE_MAX_CONNECTIONS_PER_IP', undefined)
+  vi.stubEnv('SSE_MAX_CONNECTIONS', undefined)
+  sse = await loadSSEManager()
 })
+
+/** Caps, subscribers and listener state live at module level: reload it (after stubbing env). */
+async function loadSSEManager() {
+  vi.resetModules()
+  return import('~~/server/utils/sseManager')
+}
 
 describe('SSE connection caps', () => {
   it('refuses the 501st connection from one IP while another IP still connects', () => {
@@ -152,6 +161,76 @@ describe('SSE connection caps', () => {
     // Process counter: 3000 fit in total again.
     expect(fillProcess('again')).toBe(MAX_TOTAL - MAX_PER_IP)
     expect(sse.trackSSEConnection('last')).toBe(false)
+  })
+})
+
+describe('SSE connection caps from the environment', () => {
+  it('reads both caps when the module loads', async () => {
+    vi.stubEnv('SSE_MAX_CONNECTIONS_PER_IP', '2')
+    vi.stubEnv('SSE_MAX_CONNECTIONS', '3')
+    sse = await loadSSEManager()
+
+    expect(track('a', 3)).toBe(2)
+    expect(track('b', 3)).toBe(1)
+    expect(sse.trackSSEConnection('c')).toBe(false)
+    expect(mocks.logWarn).not.toHaveBeenCalled()
+  })
+
+  it('accepts surrounding whitespace', async () => {
+    vi.stubEnv('SSE_MAX_CONNECTIONS_PER_IP', ' 2 ')
+    sse = await loadSSEManager()
+
+    expect(track('a', 3)).toBe(2)
+    expect(mocks.logWarn).not.toHaveBeenCalled()
+  })
+
+  it('keeps the defaults without a warning when the variables are unset', () => {
+    expect(track('a', MAX_PER_IP + 1)).toBe(MAX_PER_IP)
+    expect(fillProcess('more')).toBe(MAX_TOTAL - MAX_PER_IP)
+    expect(mocks.logWarn).not.toHaveBeenCalled()
+  })
+
+  it.each(['', '  ', '0', '-1', '1.5', '1e3', '12abc', 'abc', '0x10', '99999999999999999999'])(
+    'falls back to the defaults and warns for %j',
+    async (raw) => {
+      vi.stubEnv('SSE_MAX_CONNECTIONS_PER_IP', raw)
+      vi.stubEnv('SSE_MAX_CONNECTIONS', raw)
+      sse = await loadSSEManager()
+
+      expect(track('a', MAX_PER_IP + 1)).toBe(MAX_PER_IP)
+      expect(fillProcess('more')).toBe(MAX_TOTAL - MAX_PER_IP)
+      expect(mocks.logWarn).toHaveBeenCalledTimes(2)
+      expect(mocks.logWarn).toHaveBeenCalledWith('sse.config', {
+        variable: 'SSE_MAX_CONNECTIONS_PER_IP',
+        value: raw,
+        fallback: MAX_PER_IP,
+      })
+      expect(mocks.logWarn).toHaveBeenCalledWith('sse.config', {
+        variable: 'SSE_MAX_CONNECTIONS',
+        value: raw,
+        fallback: MAX_TOTAL,
+      })
+    }
+  )
+
+  it('falls back only for the invalid variable', async () => {
+    vi.stubEnv('SSE_MAX_CONNECTIONS_PER_IP', 'many')
+    vi.stubEnv('SSE_MAX_CONNECTIONS', '4')
+    sse = await loadSSEManager()
+
+    expect(track('a', 5)).toBe(4)
+    expect(mocks.logWarn).toHaveBeenCalledTimes(1)
+    expect(mocks.logWarn).toHaveBeenCalledWith(
+      'sse.config',
+      expect.objectContaining({ variable: 'SSE_MAX_CONNECTIONS_PER_IP' })
+    )
+  })
+
+  it('exports the defaults the caps fall back to', () => {
+    expect(sse.DEFAULT_SSE_MAX_CONNECTIONS_PER_IP).toBe(MAX_PER_IP)
+    expect(sse.DEFAULT_SSE_MAX_CONNECTIONS).toBe(MAX_TOTAL)
+    expect(sse.resolveSSEConnectionCap('X', '7', 1)).toBe(7)
+    expect(sse.resolveSSEConnectionCap('X', undefined, 1)).toBe(1)
   })
 })
 

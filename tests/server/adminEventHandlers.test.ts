@@ -20,7 +20,11 @@ vi.mock('~~/server/utils/sseManager', () => ({
 }))
 vi.mock('~~/server/utils/auditLog', () => ({ writeAuditLog: vi.fn() }))
 vi.mock('~~/server/utils/voteCountEmitter', () => ({ emitVoteCountUpdate: vi.fn() }))
-vi.mock('~~/server/utils/adminVoteScope', () => ({ requireVoteInAdminScope: vi.fn() }))
+// The event lookup runs for real against the mocked db; the vote scope is stubbed.
+vi.mock('~~/server/utils/adminVoteScope', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('~~/server/utils/adminVoteScope')>()),
+  requireVoteInAdminScope: vi.fn(),
+}))
 vi.mock('~~/server/utils/bannerCleanup', () => ({ deleteBannerFileIfUnused: vi.fn() }))
 
 const dbMock = vi.mocked(db)
@@ -177,6 +181,18 @@ describe('slug regeneration on rename', () => {
     expect(dbMock.update).not.toHaveBeenCalled()
   })
 
+  // Deleted after the lookup: the update matches no row.
+  it('answers 404 to an event PATCH that loses a race with its delete', async () => {
+    const tx = { ...fakeTx(EVENT_ROW), update: vi.fn(() => query([])) }
+    dbMock.select.mockReturnValueOnce(query([EVENT_ROW]))
+    dbMock.transaction.mockImplementationOnce(async (fn) => fn(tx as never))
+
+    const res = await send('/api/admin/events/:id', patchEvent, 'PATCH', { visible: true })
+
+    expect(res.status).toBe(404)
+    expect(res.json).toMatchObject({ data: { messageKey: 'eventNotFound' } })
+  })
+
   it('locks and updates a vote inside one transaction', async () => {
     const tx = fakeTx({ ...VOTE_ROW, name: 'Otra', slug: 'otra' })
     vi.mocked(requireVoteInAdminScope).mockResolvedValueOnce(VOTE_ROW as never)
@@ -224,19 +240,26 @@ describe('event banner removal', () => {
 })
 
 describe('event delete', () => {
+  function deleteTx(updated: unknown[]) {
+    return {
+      execute: vi.fn(() => query([])),
+      select: vi.fn(() => query([])),
+      update: vi.fn().mockReturnValueOnce(query(updated)).mockReturnValue(query([])),
+    }
+  }
+
   it('answers 204 with no body', async () => {
-    dbMock.select.mockReturnValueOnce(query([]))
-    dbMock.update.mockReturnValueOnce(query([EVENT_ROW])).mockReturnValueOnce(query([]))
+    dbMock.transaction.mockImplementationOnce(async (fn) => fn(deleteTx([EVENT_ROW]) as never))
 
     const res = await send('/api/admin/events/:id', deleteEvent, 'DELETE')
 
     expect(res.status).toBe(204)
     expect(res.text).toBe('')
+    expect(res.headers.get('content-type')).toBeNull()
   })
 
   it('still answers 404 for an unknown event', async () => {
-    dbMock.select.mockReturnValueOnce(query([]))
-    dbMock.update.mockReturnValueOnce(query([]))
+    dbMock.transaction.mockImplementationOnce(async (fn) => fn(deleteTx([]) as never))
 
     const res = await send('/api/admin/events/:id', deleteEvent, 'DELETE')
 

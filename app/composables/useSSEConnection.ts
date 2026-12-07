@@ -1,5 +1,3 @@
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-
 export type SSENamedEvent =
   | 'vote-count-update'
   | 'vote-status-change'
@@ -28,18 +26,22 @@ const NAMED_EVENTS: SSENamedEvent[] = [
   'content-changed',
 ]
 
-// The server sends a `ping` event every 20 s (server/api/sse/votes.get.ts).
+// The server sends a `ping` event every 20 s (server/utils/sseStream.ts).
 // A connection that has carried nothing for this long is dead even if the
 // browser still reports it open: a Wi-Fi drop or a phone waking from sleep
 // can leave a half-open TCP connection that never fires `error`.
 const STALE_CONNECTION_MS = 50_000
 const INITIAL_RECONNECT_DELAY_MS = 1000
 const MAX_RECONNECT_DELAY_MS = 30_000
+// When the venue Wi-Fi comes back, every phone in the room fires `online` at
+// the same moment: spread their reconnections over this window.
+const ONLINE_RECONNECT_JITTER_MS = 2000
 
 export function makeSSEClient(opts: UseSSEConnectionOptions) {
   let eventSource: EventSource | null = null
   let reconnectTimeout: ReturnType<typeof setTimeout> | null = null
   let watchdogTimeout: ReturnType<typeof setTimeout> | null = null
+  let onlineTimeout: ReturnType<typeof setTimeout> | null = null
   let reconnectDelay = INITIAL_RECONNECT_DELAY_MS
   let stopped = false
   let connected = false
@@ -62,6 +64,14 @@ export function makeSSEClient(opts: UseSSEConnectionOptions) {
       clearTimeout(watchdogTimeout)
       watchdogTimeout = null
     }
+    clearOnlineTimeout()
+  }
+
+  function clearOnlineTimeout() {
+    if (onlineTimeout) {
+      clearTimeout(onlineTimeout)
+      onlineTimeout = null
+    }
   }
 
   function closeEventSource() {
@@ -80,7 +90,8 @@ export function makeSSEClient(opts: UseSSEConnectionOptions) {
   }
 
   function scheduleReconnect() {
-    if (stopped || reconnectTimeout) return
+    // A pending `online` restart reopens the stream anyway.
+    if (stopped || reconnectTimeout || onlineTimeout) return
     const jitter = 0.75 + Math.random() * 0.5
     reconnectTimeout = setTimeout(() => {
       reconnectTimeout = null
@@ -98,6 +109,8 @@ export function makeSSEClient(opts: UseSSEConnectionOptions) {
 
     source.addEventListener('connected', (e) => {
       reconnectDelay = INITIAL_RECONNECT_DELAY_MS
+      // Already back: the restart armed by `online` would only drop it.
+      clearOnlineTimeout()
       armWatchdog()
       setConnected(true)
       const isReconnect = hasConnected
@@ -151,8 +164,21 @@ export function makeSSEClient(opts: UseSSEConnectionOptions) {
 
   // Back online, or the tab came back to the front (a phone unlocked, a
   // projector laptop woken up): don't sit out the backoff or a dead socket.
+  // `online` restarts even a connection that looks fresh, since a socket that
+  // died while offline can stay silent for up to STALE_CONNECTION_MS, but
+  // after a random 0-2 s instead of at once, so a room of phones does not
+  // reconnect in the same instant. The pending backoff is dropped so the two
+  // timers never open two streams; a `connected` during the wait cancels it.
   function onOnline() {
-    restart()
+    if (stopped || onlineTimeout) return
+    if (reconnectTimeout) {
+      clearTimeout(reconnectTimeout)
+      reconnectTimeout = null
+    }
+    onlineTimeout = setTimeout(() => {
+      onlineTimeout = null
+      restart()
+    }, Math.random() * ONLINE_RECONNECT_JITTER_MS)
   }
 
   function onVisibilityChange() {
@@ -201,47 +227,4 @@ export function makeSSEClient(opts: UseSSEConnectionOptions) {
   }
 
   return { connect, disconnect, reconnect }
-}
-
-/**
- * Composable wrapper around makeSSEClient that auto-connects on mount
- * and disconnects on unmount. Use this for per-instance SSE connections.
- */
-export function useSSEConnection(opts: UseSSEConnectionOptions) {
-  const isConnected = ref(false)
-  const hasConnected = ref(false)
-  const connectionState = computed<SSEConnectionState>(() => {
-    if (isConnected.value) return 'connected'
-    return hasConnected.value ? 'reconnecting' : 'connecting'
-  })
-
-  const client = makeSSEClient({
-    url: opts.url,
-    onConnectionStateChange(connected) {
-      isConnected.value = connected
-      if (connected) hasConnected.value = true
-      opts.onConnectionStateChange?.(connected)
-    },
-    onEvent: opts.onEvent,
-    onReconnect: opts.onReconnect,
-  })
-
-  if (import.meta.server) {
-    return {
-      isConnected,
-      connectionState,
-      disconnect: client.disconnect,
-      reconnect: client.reconnect,
-    }
-  }
-
-  onMounted(() => client.connect())
-  onBeforeUnmount(() => client.disconnect())
-
-  return {
-    isConnected,
-    connectionState,
-    disconnect: client.disconnect,
-    reconnect: client.reconnect,
-  }
 }

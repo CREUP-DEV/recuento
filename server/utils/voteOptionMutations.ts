@@ -2,7 +2,7 @@ import type { H3Event } from 'h3'
 import type { z } from 'zod'
 import { and, asc, eq, isNull, ne, sql } from 'drizzle-orm'
 import { db } from '#db'
-import { voteOptions } from '#db/schema'
+import { voteOptions, votes } from '#db/schema'
 import {
   DEFAULT_OPTION_COLORS,
   VOTE_SHORTCUTS,
@@ -28,6 +28,34 @@ interface VoteRef {
   voteId: string
 }
 
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
+
+/**
+ * Locks the vote FOR SHARE until the transaction ends and checks it again
+ * there: the lookup before the transaction holds no lock, so a concurrent
+ * deleteEvent (or vote delete) or open could otherwise land in between. The
+ * lock conflicts with both, which update the vote row.
+ *
+ * Structural changes (`requireClosed`) take FOR NO KEY UPDATE instead, so two
+ * of them on one vote run one after the other: concurrent deletes or a delete
+ * and a reorder would otherwise renumber the same option rows in different
+ * orders and deadlock, and two creates would pick the same next order. They
+ * only run on a closed vote, so no count or open waits behind them for long.
+ */
+async function lockVoteForOptionChange(
+  tx: Transaction,
+  { eventId, voteId }: VoteRef,
+  { requireClosed }: { requireClosed: boolean }
+) {
+  const [locked] = await tx
+    .select({ open: votes.open })
+    .from(votes)
+    .where(and(eq(votes.id, voteId), eq(votes.eventId, eventId), isNull(votes.deletedAt)))
+    .for(requireClosed ? 'no key update' : 'share')
+  if (!locked) throw apiError(404, 'voteNotFound')
+  if (requireClosed && locked.open) throw apiError(409, 'optionChangeWhileOpen')
+}
+
 /** Maps a lost race on the shortcut index to the same 409 as the pre-check. */
 function rethrowShortcutConflict(error: unknown): never {
   if (isUniqueViolation(error, SHORTCUT_UNIQUE_INDEX)) {
@@ -46,6 +74,8 @@ export async function createVoteOption(
 
   const created = await db
     .transaction(async (tx) => {
+      await lockVoteForOptionChange(tx, { eventId, voteId }, { requireClosed: true })
+
       const existingOptions = await tx
         .select({ id: voteOptions.id, order: voteOptions.order, shortcut: voteOptions.shortcut })
         .from(voteOptions)
@@ -131,16 +161,20 @@ export async function updateVoteOption(
   // The pre-check above runs outside any lock: a concurrent update can still
   // take the shortcut first, and then the unique index rejects this one.
   const [updated] = await db
-    .update(voteOptions)
-    .set(updateData)
-    .where(
-      and(
-        eq(voteOptions.id, optionId),
-        eq(voteOptions.voteId, voteId),
-        isNull(voteOptions.deletedAt)
-      )
-    )
-    .returning()
+    .transaction(async (tx) => {
+      await lockVoteForOptionChange(tx, { eventId, voteId }, { requireClosed: isStructuralChange })
+      return tx
+        .update(voteOptions)
+        .set(updateData)
+        .where(
+          and(
+            eq(voteOptions.id, optionId),
+            eq(voteOptions.voteId, voteId),
+            isNull(voteOptions.deletedAt)
+          )
+        )
+        .returning()
+    })
     .catch(rethrowShortcutConflict)
 
   if (!updated) throw apiError(404, 'optionNotFound')
@@ -168,6 +202,8 @@ export async function reorderVoteOptions(
   if (vote.open) throw apiError(409, 'optionChangeWhileOpen')
 
   const { before, after } = await db.transaction(async (tx) => {
+    await lockVoteForOptionChange(tx, { eventId, voteId }, { requireClosed: true })
+
     const existingOptions = await tx
       .select({ id: voteOptions.id, order: voteOptions.order, color: voteOptions.color })
       .from(voteOptions)
@@ -240,4 +276,59 @@ export async function reorderVoteOptions(
   })
 
   return after
+}
+
+/** Soft-deletes an option of a closed vote and renumbers the rest. */
+export async function deleteVoteOption(
+  event: H3Event,
+  { eventId, voteId, optionId }: VoteRef & { optionId: string }
+) {
+  const vote = await requireVoteInAdminScope(eventId, voteId)
+  await requireOptionInAdminScope(eventId, voteId, optionId)
+
+  if (vote.open) throw apiError(409, 'optionChangeWhileOpen')
+
+  const deleted = await db.transaction(async (tx) => {
+    await lockVoteForOptionChange(tx, { eventId, voteId }, { requireClosed: true })
+
+    const [removed] = await tx
+      .update(voteOptions)
+      .set({ deletedAt: new Date(), shortcut: null })
+      .where(
+        and(
+          eq(voteOptions.id, optionId),
+          eq(voteOptions.voteId, voteId),
+          isNull(voteOptions.deletedAt)
+        )
+      )
+      .returning()
+
+    const remainingOptions = await tx
+      .select({ id: voteOptions.id })
+      .from(voteOptions)
+      .where(and(eq(voteOptions.voteId, voteId), isNull(voteOptions.deletedAt)))
+      .orderBy(asc(voteOptions.order))
+
+    for (const [index, option] of remainingOptions.entries()) {
+      await tx
+        .update(voteOptions)
+        .set({
+          order: index,
+          shortcut: getVoteShortcut(index),
+        })
+        .where(eq(voteOptions.id, option.id))
+    }
+
+    return removed
+  })
+
+  if (!deleted) throw apiError(404, 'optionNotFound')
+
+  emitContentChanged({ type: 'content-changed', scope: 'options', eventId, voteId })
+  await writeAuditLog(event, {
+    action: 'option.delete',
+    targetType: 'option',
+    targetId: optionId,
+    before: deleted,
+  })
 }

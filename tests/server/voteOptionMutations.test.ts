@@ -1,14 +1,15 @@
 import type { H3Event } from 'h3'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { auditLog, voteOptions } from '~~/server/db/schema'
+import { auditLog, voteOptions, votes } from '~~/server/db/schema'
 import { requireOptionInAdminScope, requireVoteInAdminScope } from '~~/server/utils/adminVoteScope'
 import { emitVoteCountUpdate } from '~~/server/utils/voteCountEmitter'
 import {
   createVoteOption,
+  deleteVoteOption,
   reorderVoteOptions,
   updateVoteOption,
 } from '~~/server/utils/voteOptionMutations'
-import { argOf, fakeDbState, resetFakeDb } from '../helpers/fakeDb'
+import { argOf, fakeDbState, renderSql, resetFakeDb, type RecordedQuery } from '../helpers/fakeDb'
 
 vi.mock('~~/server/db', async () => (await import('../helpers/fakeDb')).fakeDbModule)
 vi.mock('~~/server/utils/adminVoteScope', () => ({
@@ -49,10 +50,69 @@ function auditValues() {
     .map((q) => argOf(q, 'values'))
 }
 
+/** The vote row each transaction locks FOR SHARE; null when it is gone. */
+let lockedVote: { open: boolean } | null
+
+function isVoteLock(query: RecordedQuery) {
+  return query.root === 'select' && query.table === votes
+}
+
 beforeEach(() => {
   resetFakeDb()
   vi.mocked(requireVoteInAdminScope).mockResolvedValue({ id: 'vote1', open: false } as never)
   vi.mocked(requireOptionInAdminScope).mockResolvedValue(optionRow() as never)
+
+  // Every test sets `respond` for the option queries; the vote lock taken at
+  // the start of each transaction answers `lockedVote` whatever it sets.
+  lockedVote = { open: false }
+  let respond = fakeDbState.respond
+  Object.defineProperty(fakeDbState, 'respond', {
+    configurable: true,
+    get: () => (query: RecordedQuery) =>
+      isVoteLock(query) ? (lockedVote ? [lockedVote] : []) : respond(query),
+    set: (next: typeof respond) => {
+      respond = next
+    },
+  })
+})
+
+describe('option changes lock the vote inside their transaction', () => {
+  const cases = [
+    ['create', () => createVoteOption(adminEvent, optionRef, { label: 'Otra', canWin: true })],
+    ['update', () => updateVoteOption(adminEvent, optionRef, { label: 'Otra' })],
+    ['reorder', () => reorderVoteOptions(adminEvent, optionRef, { orderedIds: ['opt1'] })],
+    ['delete', () => deleteVoteOption(adminEvent, optionRef)],
+  ] as const
+
+  // Deleted with its event (or alone) after the lookup outside the transaction.
+  it.each(cases)('%s answers 404 when the vote is gone and writes nothing', async (_name, run) => {
+    lockedVote = null
+    await expect(run()).rejects.toMatchObject({
+      statusCode: 404,
+      data: { messageKey: 'voteNotFound' },
+    })
+    const lock = fakeDbState.queries.find(isVoteLock)
+    // Structural changes serialize on the vote; so a soft-deleted vote, whose
+    // row is still there, must be excluded by the filter itself.
+    expect(argOf(lock, 'for')).toBe('no key update')
+    const where = renderSql(argOf(lock, 'where'))
+    expect(where.sql).toContain('"deleted_at" is null')
+    expect(where.sql).toContain('"event_id" = $')
+    expect(where.params).toEqual(expect.arrayContaining(['vote1', 'event1']))
+    expect(lock?.transaction).not.toBe(0)
+    expect(fakeDbState.queries.some((q) => q.root === 'update' || q.root === 'insert')).toBe(false)
+    expect(fakeDbState.committed).toEqual([])
+  })
+
+  // Opened after the lookup: structural changes are refused under the lock.
+  it.each(cases)('%s answers 409 when the vote opened meanwhile', async (_name, run) => {
+    lockedVote = { open: true }
+    await expect(run()).rejects.toMatchObject({
+      statusCode: 409,
+      data: { messageKey: 'optionChangeWhileOpen' },
+    })
+    expect(fakeDbState.queries.some((q) => q.root === 'update' || q.root === 'insert')).toBe(false)
+  })
 })
 
 describe('updateVoteOption', () => {
@@ -198,5 +258,62 @@ describe('reorderVoteOptions', () => {
     ).rejects.toMatchObject({ statusCode: 400, data: { messageKey: 'invalidOptionSet' } })
     expect(fakeDbState.queries.some((q) => q.root === 'execute')).toBe(false)
     expect(auditValues()).toHaveLength(0)
+  })
+})
+
+describe('deleteVoteOption', () => {
+  it('soft-deletes the option and renumbers the rest from 0 with their shortcuts', async () => {
+    fakeDbState.respond = (query) => {
+      // The soft delete returns its row; the renumbering UPDATEs return nothing.
+      if (query.root === 'update') {
+        return query.calls.some((call) => call.method === 'returning') ? [optionRow()] : []
+      }
+      if (query.root === 'select') return [{ id: 'opt2' }, { id: 'opt3' }]
+      return []
+    }
+
+    await deleteVoteOption(adminEvent, optionRef)
+
+    const updates = fakeDbState.queries.filter(
+      (q) => q.root === 'update' && q.table === voteOptions
+    )
+    expect(argOf(updates[0], 'set')).toMatchObject({ shortcut: null, deletedAt: expect.any(Date) })
+    expect(updates.slice(1).map((q) => argOf(q, 'set'))).toEqual([
+      { order: 0, shortcut: '1' },
+      { order: 1, shortcut: '2' },
+    ])
+    expect(new Set(updates.map((q) => q.transaction)).size).toBe(1)
+    expect(auditValues()).toEqual([
+      expect.objectContaining({ action: 'option.delete', targetId: 'opt1' }),
+    ])
+  })
+
+  it('refuses while the vote is open and writes nothing', async () => {
+    vi.mocked(requireVoteInAdminScope).mockResolvedValueOnce({ id: 'vote1', open: true } as never)
+
+    await expect(deleteVoteOption(adminEvent, optionRef)).rejects.toMatchObject({
+      statusCode: 409,
+      data: { messageKey: 'optionChangeWhileOpen' },
+    })
+    expect(fakeDbState.queries).toHaveLength(0)
+  })
+
+  it('answers 404 when the option was already gone', async () => {
+    fakeDbState.respond = () => []
+
+    await expect(deleteVoteOption(adminEvent, optionRef)).rejects.toMatchObject({
+      statusCode: 404,
+      data: { messageKey: 'optionNotFound' },
+    })
+    expect(auditValues()).toHaveLength(0)
+  })
+
+  // A second DELETE racing the first finds the row already soft-deleted: it
+  // must match nothing (404, no second audit) instead of deleting it again.
+  it('only soft-deletes an option that is not deleted yet', async () => {
+    await deleteVoteOption(adminEvent, optionRef).catch(() => {})
+
+    const update = fakeDbState.queries.find((q) => q.root === 'update' && q.table === voteOptions)
+    expect(renderSql(argOf(update, 'where')).sql).toContain('"deleted_at" is null')
   })
 })

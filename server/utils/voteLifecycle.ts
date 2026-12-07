@@ -11,7 +11,8 @@ import { emitVoteClosed, emitVoteStatusChange } from './sseManager'
 import { emitVoteCountUpdate } from './voteCountEmitter'
 
 // Serializes opens across instances: at most one vote is open at a time.
-const OPEN_VOTE_LOCK_KEY = 1000001
+// deleteEvent takes it too, so it never misses a vote opened meanwhile.
+export const OPEN_VOTE_LOCK_KEY = 1000001
 // Partial unique index on votes.open (server/db/schema.ts).
 const SINGLE_OPEN_VOTE_INDEX = 'idx_votes_single_open_global'
 

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createLiveVoteState, type LiveVoteSnapshot } from '@/utils/liveVoteState'
 import { createVoteRefetchGuard } from '@/utils/voteRefetchGuard'
 
@@ -29,14 +29,14 @@ function snapshot(overrides: Partial<LiveVoteSnapshot> = {}): LiveVoteSnapshot {
 }
 
 /** A state whose refetches resolve only when the test says so. */
-function setup() {
+function setup(refetchDelayMs?: () => number) {
   const requests: ReturnType<typeof deferred<LiveVoteSnapshot>>[] = []
   const fetchVote = vi.fn(() => {
     const request = deferred<LiveVoteSnapshot>()
     requests.push(request)
     return request.promise
   })
-  const state = createLiveVoteState({ voteId: () => 'v1', fetchVote })
+  const state = createLiveVoteState({ voteId: () => 'v1', fetchVote, refetchDelayMs })
   return { state, fetchVote, requests }
 }
 
@@ -236,5 +236,197 @@ describe('createLiveVoteState', () => {
 
     expect(state.details.value?.name).toBe('Kept')
     expect(state.open.value).toBe(true)
+  })
+})
+
+// Public pages spread refetches over the tab's share of a second, so a room
+// of phones does not send the same GET at once.
+describe('createLiveVoteState with a refetch delay', () => {
+  const DELAY = 500
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  function delayed() {
+    vi.useFakeTimers()
+    return setup(() => DELAY)
+  }
+
+  it('refetches at once on the first connection', () => {
+    const { state, fetchVote } = delayed()
+    state.seed(snapshot())
+
+    state.handleEvent('connected', { timestamp: 1 })
+
+    expect(fetchVote).toHaveBeenCalledTimes(1)
+  })
+
+  // A page that subscribes while the stream is already up gets the last
+  // `connected` again from the bus; it closes the same gap since the load.
+  it('refetches at once on a replayed first connection', () => {
+    const { state, fetchVote } = delayed()
+    state.seed(snapshot())
+
+    state.handleEvent('connected', { timestamp: 1, replay: true })
+
+    expect(fetchVote).toHaveBeenCalledTimes(1)
+  })
+
+  it('waits before refetching on a later connection, a close or an edit', async () => {
+    const { state, fetchVote } = delayed()
+    state.seed(snapshot())
+    state.handleEvent('connected', {})
+    expect(fetchVote).toHaveBeenCalledTimes(1)
+
+    state.handleEvent('connected', {})
+    expect(fetchVote).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(DELAY)
+    expect(fetchVote).toHaveBeenCalledTimes(2)
+
+    state.handleEvent('vote-closed', { voteId: 'v1', winnerIds: [], confettiEnabled: true })
+    expect(fetchVote).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(DELAY)
+    expect(fetchVote).toHaveBeenCalledTimes(3)
+
+    state.handleEvent('content-changed', { scope: 'vote', eventId: 'e1', voteId: 'v1' })
+    expect(fetchVote).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(DELAY)
+    expect(fetchVote).toHaveBeenCalledTimes(4)
+  })
+
+  it('merges triggers during the wait into one refetch', async () => {
+    const { state, fetchVote } = delayed()
+    state.seed(snapshot())
+    state.handleEvent('connected', {})
+
+    state.handleEvent('connected', {})
+    state.handleEvent('content-changed', { scope: 'options', eventId: 'e1', voteId: 'v1' })
+    state.handleEvent('vote-closed', { voteId: 'v1', winnerIds: [], confettiEnabled: true })
+    await vi.advanceTimersByTimeAsync(DELAY * 3)
+
+    expect(fetchVote).toHaveBeenCalledTimes(2)
+  })
+
+  // The push applies at once; the wait only delays the reload of the tally.
+  it('applies a close pushed during the wait at once', async () => {
+    const { state, requests } = delayed()
+    state.seed(snapshot({ open: true }))
+    state.handleEvent('connected', {})
+    requests[0]!.resolve(snapshot({ open: true }))
+    await vi.advanceTimersByTimeAsync(0)
+
+    state.handleEvent('connected', {})
+    state.handleEvent('vote-status-change', { voteId: 'v1', open: false, visible: true })
+    expect(state.open.value).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(DELAY)
+    requests[1]!.resolve(
+      snapshot({
+        open: false,
+        options: [{ id: 'a', label: 'A', color: null, count: 7, version: 7, canWin: true }],
+      })
+    )
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(state.open.value).toBe(false)
+    expect(state.options.value[0]!.count).toBe(7)
+  })
+
+  it('keeps a close pushed while the delayed refetch is in flight', async () => {
+    const { state, requests } = delayed()
+    state.seed(snapshot({ open: true }))
+    state.handleEvent('connected', {})
+    state.handleEvent('connected', {})
+    await vi.advanceTimersByTimeAsync(DELAY)
+    expect(requests).toHaveLength(2)
+
+    state.handleEvent('vote-status-change', { voteId: 'v1', open: false, visible: true })
+    requests[1]!.resolve(snapshot({ open: true }))
+    requests[0]!.resolve(snapshot({ open: true }))
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(state.open.value).toBe(false)
+  })
+
+  it('ignores an edit of another event once the vote is loaded', async () => {
+    const { state, fetchVote } = delayed()
+    state.seed(snapshot())
+
+    state.handleEvent('content-changed', { scope: 'event', eventId: 'other' })
+    state.handleEvent('content-changed', { scope: 'events', eventId: 'other' })
+    await vi.advanceTimersByTimeAsync(DELAY)
+
+    expect(fetchVote).not.toHaveBeenCalled()
+    expect(state.lastEvent.value).toBeNull()
+  })
+
+  it('refetches on an edit of its own event', async () => {
+    const { state, fetchVote } = delayed()
+    state.seed(snapshot())
+
+    state.handleEvent('content-changed', { scope: 'event', eventId: 'e1' })
+    await vi.advanceTimersByTimeAsync(DELAY)
+
+    expect(fetchVote).toHaveBeenCalledTimes(1)
+  })
+
+  it('refetches on an edit with no event id', async () => {
+    const { state, fetchVote } = delayed()
+    state.seed(snapshot())
+
+    state.handleEvent('content-changed', { scope: 'events' })
+    await vi.advanceTimersByTimeAsync(DELAY)
+
+    expect(fetchVote).toHaveBeenCalledTimes(1)
+  })
+
+  // A failed first load leaves the event unknown: any edit may be the one
+  // that makes the vote loadable.
+  it('refetches on an edit of any event before the vote has loaded', async () => {
+    const { state, fetchVote } = delayed()
+
+    state.handleEvent('content-changed', { scope: 'event', eventId: 'other' })
+    await vi.advanceTimersByTimeAsync(DELAY)
+
+    expect(fetchVote).toHaveBeenCalledTimes(1)
+  })
+
+  it('refetches on any edit when the loaded vote has no event', async () => {
+    const { state, fetchVote } = delayed()
+    state.seed(snapshot({ event: null }))
+
+    state.handleEvent('content-changed', { scope: 'event', eventId: 'other' })
+    await vi.advanceTimersByTimeAsync(DELAY)
+
+    expect(fetchVote).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops a pending refetch and later events once disposed', async () => {
+    const { state, fetchVote } = delayed()
+    state.seed(snapshot({ open: true }))
+    state.handleEvent('connected', {})
+    state.handleEvent('connected', {})
+
+    state.dispose()
+    await vi.advanceTimersByTimeAsync(DELAY)
+    state.handleEvent('vote-status-change', { voteId: 'v1', open: false, visible: true })
+    state.handleEvent('connected', {})
+    await vi.advanceTimersByTimeAsync(DELAY)
+
+    expect(fetchVote).toHaveBeenCalledTimes(1)
+    expect(state.open.value).toBe(true)
+  })
+
+  it('ignores a response that lands after dispose', async () => {
+    const { state, requests } = delayed()
+    state.seed(snapshot({ name: 'Kept' }))
+    state.handleEvent('connected', {})
+
+    state.dispose()
+    requests[0]!.resolve(snapshot({ name: 'Late' }))
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(state.details.value?.name).toBe('Kept')
   })
 })

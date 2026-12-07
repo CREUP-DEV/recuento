@@ -74,17 +74,19 @@ Mínimas:
 
 Opcionales:
 
-| Variable                   | Descripción                                                                                                                                        | Default          |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
-| `TZ`                       | Zona horaria del proceso: solo afecta a las horas de los logs. Las fechas y la sesión de PostgreSQL usan siempre `Europe/Madrid` (`APP_TIME_ZONE`) | `Europe/Madrid`  |
-| `DATABASE_MAX_CONNECTIONS` | Máximo de conexiones al pool de BD (cada instancia abre 1 más para el relé SSE)                                                                    | `10`             |
-| `APP_BANNERS_DIR`          | Carpeta donde se guardan los banners                                                                                                               | `public/banners` |
-| `APP_PORT`                 | Puerto del host en el compose de producción (solo en `127.0.0.1`)                                                                                  | `3000`           |
-| `BETTER_AUTH_URL`          | Origen para Better Auth si difiere de `NUXT_SITE_URL` (después prueba `SITE_URL`)                                                                  | `NUXT_SITE_URL`  |
-| `NUXT_UMAMI_HOST`          | Host de Umami para analítica                                                                                                                       | —                |
-| `NUXT_UMAMI_ID`            | ID del sitio en Umami                                                                                                                              | —                |
-| `NUXT_UMAMI_TAG`           | Nombre del data attribute de Umami                                                                                                                 | —                |
-| `NUXT_CSP_REPORT_URI`      | Endpoint opcional para reportes CSP                                                                                                                | —                |
+| Variable                     | Descripción                                                                                                                                                                                                                                | Default          |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------- |
+| `TZ`                         | Zona horaria del proceso: solo afecta a las horas de los logs. Las fechas y la sesión de PostgreSQL usan siempre `Europe/Madrid` (`APP_TIME_ZONE`)                                                                                         | `Europe/Madrid`  |
+| `DATABASE_MAX_CONNECTIONS`   | Máximo de conexiones al pool de BD (cada instancia abre 1 más para el relé SSE)                                                                                                                                                            | `10`             |
+| `SSE_MAX_CONNECTIONS_PER_IP` | Máximo de conexiones en directo (SSE) desde una misma IP; toda la sala comparte la IP pública de la red del lugar, y cada pestaña abre una. Se lee al arrancar; un valor vacío o no válido usa el default y avisa en el log (`sse.config`) | `500`            |
+| `SSE_MAX_CONNECTIONS`        | Máximo de conexiones en directo (SSE) por instancia; también limita el valor por IP. Se lee al arrancar, igual que el anterior                                                                                                             | `3000`           |
+| `APP_BANNERS_DIR`            | Carpeta donde se guardan los banners                                                                                                                                                                                                       | `public/banners` |
+| `APP_PORT`                   | Puerto del host en el compose de producción (solo en `127.0.0.1`)                                                                                                                                                                          | `3000`           |
+| `BETTER_AUTH_URL`            | Origen para Better Auth si difiere de `NUXT_SITE_URL` (después prueba `SITE_URL`)                                                                                                                                                          | `NUXT_SITE_URL`  |
+| `NUXT_UMAMI_HOST`            | Host de Umami para analítica                                                                                                                                                                                                               | —                |
+| `NUXT_UMAMI_ID`              | ID del sitio en Umami                                                                                                                                                                                                                      | —                |
+| `NUXT_UMAMI_TAG`             | Nombre del data attribute de Umami                                                                                                                                                                                                         | —                |
+| `NUXT_CSP_REPORT_URI`        | Endpoint opcional para reportes CSP                                                                                                                                                                                                        | —                |
 
 Variables útiles en local:
 

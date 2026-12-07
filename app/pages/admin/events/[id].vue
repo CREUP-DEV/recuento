@@ -8,8 +8,11 @@ import type {
   AdminVoteDto,
   ApiResponse,
 } from '~~/shared/types/api'
+import type { ContentChangedEvent, VoteStatusChangeEvent } from '~~/shared/types/sseEvents'
+import { useVoteEvents } from '@/composables/useVoteEvents'
 import { toEventDateInput } from '@/utils/eventDates'
 import { isNotFoundFetchError } from '@/utils/fetchErrors'
+import { isReplayedVoteConnection } from '@/utils/voteEventBus'
 
 definePageMeta({ layout: 'admin' })
 
@@ -322,11 +325,26 @@ function toggleAllVotePanels() {
 
 // ─── SSE: refresh on external vote-status-change ──────────────────────────────
 
-const { isConnected: adminRealtimeConnected } = useSSEConnection({
-  url: '/api/sse/votes',
+// Another event's changes leave this page as it is. Until the event has
+// loaded (the route may hold its slug), every change reloads.
+function isOtherEvent(changedEventId: string | undefined) {
+  return Boolean(ev.value && changedEventId && changedEventId !== ev.value.id)
+}
+
+// Admins act on what they see, so reloads here are never spread.
+const { isConnected: adminRealtimeConnected } = useVoteEvents({
   onEvent(type, payload) {
+    if (type === 'connected') {
+      // Every real connection, the first one included: counts and status
+      // changes sent before the subscription or while the stream was down are
+      // lost. A replay means the stream was already up when this page
+      // mounted, and its own load is newer.
+      if (!isReplayedVoteConnection(payload)) void refresh()
+      return
+    }
     if (type === 'vote-status-change') {
-      const data = payload as { eventId?: string; open?: boolean; voteId?: string }
+      const data = payload as Partial<VoteStatusChangeEvent>
+      if (isOtherEvent(data.eventId)) return
       void refresh().then(() => {
         if ((!data.eventId || data.eventId === eventId.value) && data.open && data.voteId) {
           void expandAndScrollToVote(data.voteId)
@@ -335,7 +353,7 @@ const { isConnected: adminRealtimeConnected } = useSSEConnection({
       return
     }
     if (type === 'content-changed') {
-      void refresh()
+      if (!isOtherEvent((payload as Partial<ContentChangedEvent>).eventId)) void refresh()
       return
     }
     if (type === 'vote-count-update') {
@@ -358,8 +376,6 @@ const { isConnected: adminRealtimeConnected } = useSSEConnection({
       }
     }
   },
-  // Counts and status changes sent while the stream was down are lost.
-  onReconnect: () => void refresh(),
 })
 const adminRealtimeStatus = computed(() =>
   adminRealtimeConnected.value ? t('admin.realtimeConnected') : t('admin.realtimeDisconnected')
@@ -394,7 +410,7 @@ const adminRealtimeStatus = computed(() =>
     >
       <span
         class="size-2 rounded-full"
-        :class="adminRealtimeConnected ? 'bg-green-500' : 'bg-amber-500'"
+        :class="adminRealtimeConnected ? 'bg-success' : 'bg-warning'"
         aria-hidden="true"
       />
       {{ adminRealtimeStatus }}

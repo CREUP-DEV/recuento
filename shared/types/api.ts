@@ -10,6 +10,8 @@
 import type { events, voteOptions, votes } from '#db/schema'
 import type { AdminAccessListItem, listAdminAccess } from '#server-utils/adminAccess'
 import type { toPublicEvent, toPublicVote, toPublicVoteOption } from '#server-utils/publicDtos'
+import type { changeOptionCount } from '#server-utils/voteCounting'
+import type { closeVote, openVote } from '#server-utils/voteLifecycle'
 
 /**
  * What a value becomes once it has gone through JSON: Dates travel as ISO
@@ -62,6 +64,17 @@ export type AdminEventDto = JsonSerialized<typeof events.$inferSelect>
 export type AdminVoteDto = JsonSerialized<typeof votes.$inferSelect>
 /** A vote option row as the admin routes return it. */
 export type AdminVoteOptionDto = JsonSerialized<typeof voteOptions.$inferSelect>
+
+/**
+ * POST .../options/:optionId/increment, /decrement and /set-count: the stored
+ * option row, with the `count` and `version` the panel merges.
+ */
+export type AdminOptionCountDto = JsonSerialized<Awaited<ReturnType<typeof changeOptionCount>>>
+
+/** POST .../votes/:voteId/open */
+export type AdminVoteOpenedDto = JsonSerialized<Awaited<ReturnType<typeof openVote>>>
+/** POST .../votes/:voteId/close: the vote row plus the winners it closed with. */
+export type AdminVoteClosedDto = JsonSerialized<Awaited<ReturnType<typeof closeVote>>>
 
 /** GET /api/admin/events */
 export type AdminEventListItemDto = AdminEventDto & { votesCount: number }

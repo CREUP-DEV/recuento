@@ -1,14 +1,22 @@
 <script setup lang="ts">
-import type { ActiveVoteData } from '@/composables/useActiveVote'
+import { useActiveVote, type ActiveVoteData } from '@/composables/useActiveVote'
+import { useVoteEvents } from '@/composables/useVoteEvents'
+import { createDelayedRefetch } from '@/utils/delayedRefetch'
+import { isReplayedVoteConnection, VOTE_REFETCH_SPREAD_MS } from '@/utils/voteEventBus'
+import type { ContentChangedEvent } from '~~/shared/types/sseEvents'
 import type { ApiListResponse, ApiResponse, PublicEventDto } from '~~/shared/types/api'
 
 const { t } = useI18n()
 const localePath = useLocalePath()
 
-const { data: activeData, refresh: refreshActiveVote } =
-  await useFetch<ApiResponse<ActiveVoteData | null>>('/api/votes/active')
+// Server-rendered banner. Once the tab's shared active vote has loaded it
+// takes over, so the page sends no GET of its own when a vote opens or closes.
+const { data: activeData } = await useFetch<ApiResponse<ActiveVoteData | null>>('/api/votes/active')
 useLastGoodData(activeData)
-const activeVote = computed(() => activeData.value?.data ?? null)
+const { activeVote: liveActiveVote, hasLoaded: activeVoteLoaded } = useActiveVote()
+const activeVote = computed(() =>
+  activeVoteLoaded.value ? liveActiveVote.value : (activeData.value?.data ?? null)
+)
 const activeVotePath = computed(() => {
   if (!activeVote.value?.event) return '/'
   return `/${activeVote.value.event.slug || activeVote.value.event.id}/${activeVote.value.slug || activeVote.value.id}`
@@ -26,19 +34,29 @@ const events = computed(() => eventsData.value?.data ?? [])
 // Failed with nothing to show: an error with a retry, not "no events".
 const eventsFailed = computed(() => !eventsData.value && Boolean(eventsError.value))
 
-function refreshHome() {
-  void refreshActiveVote()
-  void refreshEvents()
-}
-
-useSSEConnection({
-  url: '/api/sse/votes',
-  onEvent(type) {
-    if (type === 'vote-status-change' || type === 'content-changed') refreshHome()
+// The list shows only event fields, so only event-level changes reload it.
+const { spreadDelay } = useVoteEvents({
+  onEvent(type, payload) {
+    if (type === 'connected') {
+      // Every real connection, the first one included: an event created or
+      // hidden between the SSR load and the subscription, or while the stream
+      // was down, is otherwise missed. A replay means the stream was already
+      // up when this page mounted, and its own load is newer.
+      if (!isReplayedVoteConnection(payload)) eventsRefresh.request()
+      return
+    }
+    if (type === 'content-changed') {
+      const { scope } = payload as Partial<ContentChangedEvent>
+      if (scope === 'events' || scope === 'event') eventsRefresh.request()
+    }
   },
-  // A vote may have opened or closed while the stream was down.
-  onReconnect: refreshHome,
 })
+// Spread over the tab's share of the window, so a room does not reload at once.
+const eventsRefresh = createDelayedRefetch(
+  () => refreshEvents(),
+  () => spreadDelay(VOTE_REFETCH_SPREAD_MS)
+)
+onBeforeUnmount(eventsRefresh.cancel)
 
 useSeoMeta({
   title: t('app.title'),

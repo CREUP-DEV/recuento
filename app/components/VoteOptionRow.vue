@@ -224,7 +224,7 @@ watch(isEditingCount, async (editing) => {
         <UIcon
           v-if="isWinner"
           name="i-tabler-trophy"
-          class="shrink-0 text-amber-500"
+          class="text-warning shrink-0"
           :class="isMd ? 'size-5' : 'size-4'"
           :aria-label="t('accessibility.winner')"
         />

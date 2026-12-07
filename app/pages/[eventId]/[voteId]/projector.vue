@@ -29,7 +29,7 @@ const {
   announcement,
   connectionState,
   reconnect,
-} = await useLiveVotePage(eventParam, voteParam)
+} = await useLiveVotePage(eventParam, voteParam, { refetchSpread: false })
 
 useSeoMeta({
   title: () => t('projector.pageTitle', { name: voteName.value }),
@@ -154,7 +154,7 @@ onKeyStroke(['f', 'F'], (e) => {
         <span
           v-for="option in winnerOptions"
           :key="option.id"
-          class="projector-winner inline-flex items-center gap-[0.4em] rounded-full bg-amber-100 px-[0.8em] py-[0.3em] font-semibold text-amber-800 dark:bg-amber-900/30 dark:text-amber-300"
+          class="projector-winner bg-warning/5 text-warning ring-warning/25 inline-flex items-center gap-[0.4em] rounded-full px-[0.8em] py-[0.3em] font-semibold ring-1 ring-inset"
         >
           <UIcon name="i-tabler-trophy" class="size-[1em]" aria-hidden="true" />
           {{ option.label }}

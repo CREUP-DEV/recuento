@@ -402,7 +402,7 @@ async function copyResults() {
         <span
           v-for="option in state.options.filter((o) => localWinners.has(o.id))"
           :key="option.id"
-          class="inline-flex items-center gap-1.5 rounded-full bg-yellow-100 px-3 py-1 text-sm font-medium text-yellow-800 dark:bg-yellow-900/30 dark:text-yellow-300"
+          class="bg-warning/5 text-warning ring-warning/25 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-sm font-medium ring-1 ring-inset"
         >
           <UIcon name="i-tabler-trophy" class="size-3.5" />
           {{ option.label }}

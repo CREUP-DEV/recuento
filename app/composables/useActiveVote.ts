@@ -1,18 +1,28 @@
 import type { ApiResponse, PublicVoteWithEventDto } from '~~/shared/types/api'
-import { createActiveVoteStreamHandlers } from '@/utils/activeVoteEvents'
+import { getVoteEventBus, subscribeToVoteEvents } from '@/composables/useVoteEvents'
+import { createActiveVoteSync, type ActiveVoteSync } from '@/utils/activeVoteEvents'
+import { VOTE_REFETCH_SPREAD_MS } from '@/utils/voteEventBus'
 
 /** GET /api/votes/active, when a vote is open. */
 export type ActiveVoteData = PublicVoteWithEventDto
 
-// Module-level singleton for the SSE connection.
-// Only accessed inside onMounted (client-only), so safe in SSR environments.
-let _sseClient: ReturnType<typeof makeSSEClient> | null = null
+// Module-level singleton: one sync on the tab's shared vote stream, however
+// many components read the active vote. Only touched in onMounted and
+// onBeforeUnmount, so never on the server.
+let _sync: ActiveVoteSync | null = null
+let _unsubscribe: (() => void) | null = null
 let _subscribers = 0
+
+function stopSync() {
+  _unsubscribe?.()
+  _unsubscribe = null
+  _sync?.cancel()
+  _sync = null
+}
 
 if (import.meta.hot) {
   import.meta.hot.dispose(() => {
-    _sseClient?.disconnect()
-    _sseClient = null
+    stopSync()
     _subscribers = 0
   })
 }
@@ -21,51 +31,45 @@ export function useActiveVote() {
   // useState is SSR-safe: scoped per request on server, shared on client
   const activeVote = useState<ActiveVoteData | null>('active-vote', () => null)
   const isLoading = useState<boolean>('active-vote-loading', () => true)
-  const winnerIds = useState<string[]>('active-vote-winner-ids', () => [])
+  // A load succeeded while the sync runs, so activeVote is live. The home page
+  // shows its own SSR data until then.
+  const hasLoaded = useState<boolean>('active-vote-loaded', () => false)
 
-  async function refresh() {
-    try {
-      const { data } = await $fetch<ApiResponse<ActiveVoteData | null>>('/api/votes/active')
-      activeVote.value = data
-    } catch {
-      // Keep the last known active vote: the next event or reconnection retries.
-    } finally {
-      isLoading.value = false
-    }
+  function refresh(): Promise<void> {
+    return _sync?.refresh() ?? Promise.resolve()
   }
 
   onMounted(() => {
     _subscribers++
-    if (_subscribers === 1) {
-      // Loaded here without waiting for the stream; every connection, the
-      // first one included, reloads it again (see activeVoteEvents.ts).
-      refresh()
+    if (_subscribers !== 1) return
 
-      _sseClient = makeSSEClient({
-        url: '/api/sse/votes',
-        ...createActiveVoteStreamHandlers({
-          getActiveVote: () => activeVote.value,
-          setActiveVote: (vote) => {
-            activeVote.value = vote
-          },
-          setWinnerIds: (ids) => {
-            winnerIds.value = ids
-          },
-          refresh,
-        }),
-      })
-
-      _sseClient.connect()
-    }
+    _sync = createActiveVoteSync<ActiveVoteData>({
+      getActiveVote: () => activeVote.value,
+      setActiveVote: (vote) => {
+        activeVote.value = vote
+      },
+      fetchActiveVote: async () =>
+        (await $fetch<ApiResponse<ActiveVoteData | null>>('/api/votes/active')).data,
+      onSettled: (loaded) => {
+        isLoading.value = false
+        if (loaded) hasLoaded.value = true
+      },
+      refetchDelayMs: () => getVoteEventBus().spreadDelay(VOTE_REFETCH_SPREAD_MS),
+    })
+    // Loaded at once, without waiting for the stream: when the server refuses
+    // the stream (429), this is the only load. The first connection reloads
+    // again (see activeVoteEvents.ts).
+    void _sync.refresh()
+    _unsubscribe = subscribeToVoteEvents(_sync)
   })
 
   onBeforeUnmount(() => {
     _subscribers--
-    if (_subscribers === 0) {
-      _sseClient?.disconnect()
-      _sseClient = null
-    }
+    if (_subscribers !== 0) return
+    stopSync()
+    // Nothing keeps it up to date any more (the projector has no header).
+    hasLoaded.value = false
   })
 
-  return { activeVote, isLoading, refresh, winnerIds }
+  return { activeVote, isLoading, hasLoaded, refresh }
 }

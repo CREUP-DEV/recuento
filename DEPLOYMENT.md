@@ -292,7 +292,7 @@ docker compose logs --tail 100
 curl "http://127.0.0.1:${APP_PORT:-3000}/health"
 ```
 
-El healthcheck de la app se define en el `Dockerfile`; el Compose lo hereda de la imagen. Solo añade `healthcheck:` en Compose si necesitas sobrescribirlo para un entorno concreto. `APP_PORT` es el puerto publicado en el host; dentro del contenedor Nitro escucha en `3000`. Publícalo solo en `127.0.0.1`, como hace el ejemplo: Docker publica los puertos saltándose el cortafuegos del host, y un cliente que llegue directamente a Nitro se saltaría NGINX y TLS y podría falsear `X-Forwarded-For`, que la app usa para limitar conexiones por IP.
+El healthcheck de la app se define en el `Dockerfile`; el Compose lo hereda de la imagen. Solo añade `healthcheck:` en Compose si necesitas sobrescribirlo para un entorno concreto. `APP_PORT` es el puerto publicado en el host; dentro del contenedor Nitro escucha en `3000`. Publícalo solo en `127.0.0.1`, como hace el ejemplo: Docker publica los puertos saltándose el cortafuegos del host, y un cliente que llegue directamente a Nitro se saltaría NGINX y TLS y podría falsear `X-Forwarded-For`, que la app usa para limitar conexiones por IP. Ese límite de conexiones en directo es de 500 por IP y 3000 en total (una por pestaña abierta); si una sala grande lo alcanza, súbelo con `SSE_MAX_CONNECTIONS_PER_IP` y `SSE_MAX_CONNECTIONS` en `.env` y recrea el contenedor.
 
 En la web:
 

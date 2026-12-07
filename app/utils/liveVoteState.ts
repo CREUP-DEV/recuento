@@ -1,6 +1,7 @@
 import { ref, type Ref } from 'vue'
 import type { SSEEvent, VoteCountUpdateEvent } from '~~/shared/types/sseEvents'
 import { mergeOptionsByVersion } from '~~/shared/utils/optionVersions'
+import { createDelayedRefetch } from './delayedRefetch'
 import { createVoteRefetchGuard } from './voteRefetchGuard'
 
 // The public vote GET has no thresholdReached; SSE count updates do.
@@ -31,6 +32,13 @@ export interface LiveVoteStateOptions {
   voteId: () => string | null | undefined
   /** Loads the vote; null when it cannot be fetched yet (no ids). */
   fetchVote: () => Promise<LiveVoteSnapshot | null>
+  /**
+   * Wait before a refetch triggered by an event (a reconnection, a close, an
+   * admin edit), typically the tab's share of VOTE_REFETCH_SPREAD_MS so a
+   * room of phones does not reload at once. 0 (the default) refetches now.
+   * The first connection always refetches at once.
+   */
+  refetchDelayMs?: () => number
 }
 
 type GuardedField = 'open' | 'settings' | 'details'
@@ -50,6 +58,14 @@ export function createLiveVoteState(opts: LiveVoteStateOptions) {
   const isHidden = ref(false)
 
   const guard = createVoteRefetchGuard<GuardedField>()
+  // The guard ticket is taken inside refetch(), so when the request is sent,
+  // not when it was scheduled: a push during the wait does not block it.
+  const delayedRefetch = createDelayedRefetch(
+    () => void refetch(),
+    opts.refetchDelayMs ?? (() => 0)
+  )
+  let sawConnection = false
+  let disposed = false
 
   function apply(ticket: number, snapshot: LiveVoteSnapshot) {
     options.value = mergeOptionsByVersion(options.value, snapshot.options)
@@ -85,10 +101,11 @@ export function createLiveVoteState(opts: LiveVoteStateOptions) {
   }
 
   async function refetch() {
+    if (disposed) return
     const ticket = guard.startRefetch()
     try {
       const snapshot = await opts.fetchVote()
-      if (snapshot) apply(ticket, snapshot)
+      if (snapshot && !disposed) apply(ticket, snapshot)
     } catch {
       // Best effort: the next event or reconnection syncs again.
     }
@@ -99,14 +116,31 @@ export function createLiveVoteState(opts: LiveVoteStateOptions) {
     return Boolean(current && typeof data.voteId === 'string' && data.voteId !== current)
   }
 
+  // An edit of another event cannot change this vote. Skipped only when the
+  // vote's event is known: before the first load anything may matter.
+  function isOtherEvent(data: { eventId?: unknown }) {
+    const current = details.value?.event?.id
+    return (
+      typeof current === 'string' && typeof data.eventId === 'string' && data.eventId !== current
+    )
+  }
+
   function handleEvent(type: string, data: unknown) {
+    if (disposed) return
     // Every connection refetches, the first one too: the page loads the vote
     // before the stream subscribes, and events sent in between (or while the
-    // stream was down) are lost. The guard keeps a stale response from
-    // undoing a push that lands first.
+    // stream was down) are lost. The first connection this state sees
+    // refetches at once (it closes the gap since the page loaded); later ones
+    // wait for the tab's share of the spread. The guard keeps a stale
+    // response from undoing a push that lands first.
     if (type === 'connected') {
       winnerIds.value = []
-      void refetch()
+      if (sawConnection) {
+        delayedRefetch.request()
+      } else {
+        sawConnection = true
+        void refetch()
+      }
       return
     }
 
@@ -155,11 +189,18 @@ export function createLiveVoteState(opts: LiveVoteStateOptions) {
       winnerIds.value = Array.isArray(d.winnerIds) ? (d.winnerIds as string[]) : []
       // The final tally next to the winners must not depend on the last
       // debounced count update having arrived.
-      void refetch()
+      delayedRefetch.request()
     } else if (type === 'content-changed') {
+      if (isOtherEvent(data as { eventId?: unknown })) return
       lastEvent.value = event
-      void refetch()
+      delayedRefetch.request()
     }
+  }
+
+  /** Drops a pending refetch and ignores later events and responses. */
+  function dispose() {
+    disposed = true
+    delayedRefetch.cancel()
   }
 
   return {
@@ -174,5 +215,6 @@ export function createLiveVoteState(opts: LiveVoteStateOptions) {
     seed,
     refetch,
     handleEvent,
+    dispose,
   }
 }

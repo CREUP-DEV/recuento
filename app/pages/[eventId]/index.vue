@@ -1,5 +1,9 @@
 <script setup lang="ts">
 import { calculateWinners } from '~~/shared/utils/winnerCalculation'
+import type { ContentChangedEvent, VoteStatusChangeEvent } from '~~/shared/types/sseEvents'
+import { useVoteEvents } from '@/composables/useVoteEvents'
+import { createDelayedRefetch } from '@/utils/delayedRefetch'
+import { isReplayedVoteConnection, VOTE_REFETCH_SPREAD_MS } from '@/utils/voteEventBus'
 
 const { t } = useI18n()
 const localePath = useLocalePath()
@@ -50,28 +54,49 @@ useSeoMeta({
   title: () => ev.value?.name ?? t('events.title'),
 })
 
-useSSEConnection({
-  url: '/api/sse/votes',
+// A vote opened in this event: scrolled to once the reload shows it.
+let pendingScrollVoteId: string | null = null
+
+const { spreadDelay } = useVoteEvents({
   onEvent(type, payload) {
+    if (type === 'connected') {
+      // Every real connection, the first one included: a vote opened or
+      // closed between the SSR load and the subscription, or while the stream
+      // was down, is otherwise missed. A replay means the stream was already
+      // up when this page mounted, and its own load is newer.
+      if (!isReplayedVoteConnection(payload)) eventRefresh.request()
+      return
+    }
+
     if (type === 'vote-status-change') {
-      const data = payload as { eventId?: string; open?: boolean; voteId?: string }
+      const data = payload as Partial<VoteStatusChangeEvent>
       if (data.eventId && data.eventId !== eventId.value) return
-      void refresh().then(() => {
-        if (data.open && data.voteId) {
-          setTimeout(() => scrollToVote(data.voteId as string), 50)
-        }
-      })
+      if (data.open && data.voteId) pendingScrollVoteId = data.voteId
+      else if (data.voteId === pendingScrollVoteId) pendingScrollVoteId = null
+      eventRefresh.request()
       return
     }
 
     if (type === 'content-changed') {
-      const data = payload as { eventId?: string }
-      if (!data.eventId || data.eventId === eventId.value) refresh()
+      const data = payload as Partial<ContentChangedEvent>
+      if (!data.eventId || data.eventId === eventId.value) eventRefresh.request()
     }
   },
-  // A vote may have opened or closed while the stream was down.
-  onReconnect: () => void refresh(),
 })
+
+// Spread over the tab's share of the window, so a room does not reload at once.
+const eventRefresh = createDelayedRefetch(
+  async () => {
+    // Taken when the request is sent: a vote opened while it is in flight
+    // waits for the next reload, which is the one that shows it.
+    const scrollVoteId = pendingScrollVoteId
+    pendingScrollVoteId = null
+    await refresh()
+    if (scrollVoteId) setTimeout(() => scrollToVote(scrollVoteId), 50)
+  },
+  () => spreadDelay(VOTE_REFETCH_SPREAD_MS)
+)
+onBeforeUnmount(eventRefresh.cancel)
 
 onMounted(async () => {
   await nextTick()
@@ -185,7 +210,7 @@ onMounted(async () => {
                   <span
                     v-for="opt in vote.options.filter((o) => getVoteWinnerIds(vote).includes(o.id))"
                     :key="opt.id"
-                    class="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-3 py-1 text-sm font-semibold text-amber-800 dark:bg-amber-900/30 dark:text-amber-300"
+                    class="bg-warning/5 text-warning ring-warning/25 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-sm font-semibold ring-1 ring-inset"
                   >
                     <UIcon name="i-tabler-trophy" class="size-3.5" />
                     {{ opt.label }}
