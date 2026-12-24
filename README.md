@@ -37,6 +37,8 @@ pnpm db:migrate
 pnpm dev
 ```
 
+Si ya tenías una base de datos local con el volumen montado en `/var/lib/postgresql/data`, no recrees el contenedor todavía: sigue antes «Volumen de PostgreSQL 18» en [DEPLOYMENT.md](DEPLOYMENT.md).
+
 `pnpm db:generate` solo hace falta después de cambiar `server/db/schema.ts`: en una instalación nueva crearía una migración sobrante.
 
 Requisitos:

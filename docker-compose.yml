@@ -13,7 +13,10 @@ services:
     ports:
       - "${POSTGRES_PORT:-5433}:5432"
     volumes:
-      - recuento_postgres_data:/var/lib/postgresql/data
+      # PostgreSQL 18 images keep the data in /var/lib/postgresql/18/docker: mount
+      # the parent, never .../data. Data from an older mount: read DEPLOYMENT.md,
+      # "Volumen de PostgreSQL 18", before changing or recreating anything.
+      - recuento_postgres_data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 10s

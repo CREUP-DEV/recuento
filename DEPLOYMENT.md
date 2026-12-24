@@ -123,6 +123,47 @@ scp docker-compose.production.example.yml usuario@servidor:/ruta/al/proyecto/rec
 
 En el Compose raíz compartido usa solo el servicio `recuento-app`: quita el servicio `postgres` y su volumen (son para una instalación independiente) y haz que `depends_on` apunte al PostgreSQL compartido. El ejemplo limita la app a 512 MB y 1 CPU (`deploy.resources.limits`) y fija `NODE_OPTIONS=--max-old-space-size=384`, alrededor del 75 % del límite, para que V8 libere memoria antes de que el kernel mate el contenedor. Si cambias el límite, ajusta las dos cosas.
 
+### Volumen de PostgreSQL 18
+
+Solo afecta al servicio `postgres` de este repositorio: el de desarrollo (`docker-compose.yml`) y el de una instalación independiente. El PostgreSQL del Compose raíz compartido se gestiona allí.
+
+Las imágenes `postgres:18` guardan los datos en `/var/lib/postgresql/18/docker` y esperan el volumen en `/var/lib/postgresql`. Los ejemplos anteriores lo montaban en `/var/lib/postgresql/data`. Con ese montaje, según la versión de la imagen, el contenedor no arranca («there appears to be PostgreSQL data in…») o arranca y guarda los datos en un **volumen anónimo**, con `recuento_postgres_data` vacío. Una instalación nueva no tiene que hacer nada más.
+
+Si ya tienes datos, haz esto **antes** de cambiar el montaje. Hasta comprobar la restauración, no ejecutes `docker compose down` (el contenedor nuevo ya no usaría el volumen anónimo), `down -v`, `up -V` ni `docker volume prune`.
+
+1. Con el Compose antiguo y el contenedor en marcha, mira dónde están los datos y apunta el nombre de los volúmenes:
+
+   ```bash
+   docker compose exec postgres psql -U usuario -d recuento -c "SHOW data_directory"
+   docker inspect recuento-postgres --format "{{json .Mounts}}"
+   ```
+
+   Si no arranca porque el volumen es de una versión anterior (17 o menos), arráncalo con la imagen de esa versión y el montaje antiguo para hacer la copia: la 18 no puede leer esos archivos.
+
+2. Para la app (en local, `pnpm dev`; en producción, `docker compose stop recuento-app`), copia la base de datos fuera del contenedor y comprueba que la copia se puede leer:
+
+   ```bash
+   docker compose exec postgres pg_dump -U usuario -d recuento --format=custom --file=/tmp/recuento.dump
+   docker compose exec postgres pg_restore --list /tmp/recuento.dump
+   docker compose cp postgres:/tmp/recuento.dump ./recuento.dump
+   ```
+
+   No sigas si algún comando falla o la lista no contiene las tablas de Recuento. Guarda el archivo fuera del repositorio: contiene datos reales.
+
+3. Cambia el montaje a `/var/lib/postgresql` y usa un volumen con **otro nombre** (por ejemplo `recuento_postgres_data_v18`, en el servicio y en `volumes:`). Así el volumen antiguo queda intacto para volver atrás.
+
+4. Arranca PostgreSQL con el volumen nuevo, vacío, y restaura:
+
+   ```bash
+   docker compose up -d --wait postgres
+   docker compose cp ./recuento.dump postgres:/tmp/recuento.dump
+   docker compose exec postgres pg_restore --single-transaction --exit-on-error --no-owner -U usuario -d recuento /tmp/recuento.dump
+   ```
+
+5. Repite `SHOW data_directory` (debe dar `/var/lib/postgresql/18/docker`), arranca la app y comprueba eventos, votaciones y recuentos. Conserva la copia y los volúmenes antiguos hasta estar seguro; bórralos después a mano y por su nombre.
+
+`usuario` y `recuento` son `POSTGRES_USER` y `POSTGRES_DB`. Los comandos no usan redirecciones, así que también valen en PowerShell, que puede estropear un volcado binario.
+
 ### Actualizar desde el servicio `app`
 
 Hasta ahora el ejemplo llamaba `app` al servicio, con el mismo `container_name: recuento-app`. Si cambias el nombre del servicio en una instalación que ya corre, el contenedor viejo (servicio `app`) sigue ocupando el nombre `recuento-app` y `docker compose up -d recuento-app` falla. Elige una de dos:
