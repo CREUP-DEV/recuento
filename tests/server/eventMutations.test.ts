@@ -63,6 +63,20 @@ describe('updateEvent', () => {
     expect(emitContentChanged).not.toHaveBeenCalled()
   })
 
+  it('rolls the hide back when a vote was opened since the check', async () => {
+    fakeDbState.respond = (query) => {
+      if (query.root === 'update') return [{ ...EVENT_ROW, visible: false }]
+      return isSelectOf(query, votes) && query.transaction > 0 ? [{ id: 'vote_1' }] : []
+    }
+
+    await expect(updateEvent(adminEvent, EVENT_ROW, { visible: false })).rejects.toMatchObject({
+      statusCode: 409,
+      data: { messageKey: 'eventHasOpenVote' },
+    })
+    expect(fakeDbState.committed).toEqual([])
+    expect(emitContentChanged).not.toHaveBeenCalled()
+  })
+
   it('checks a single new date against the stored other end', async () => {
     await expect(
       updateEvent(adminEvent, EVENT_ROW, { endDate: '2026-02-01T00:00:00+01:00' })

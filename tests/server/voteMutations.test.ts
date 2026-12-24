@@ -166,6 +166,18 @@ describe('updateVote', () => {
     expect(fakeDbState.queries).toEqual([])
   })
 
+  it('refuses to hide a vote that was opened since the lookup', async () => {
+    fakeDbState.respond = (query) => (query.root === 'select' ? [{ id: 'vote_1' }] : [])
+
+    await expect(
+      updateVote(adminEvent, 'evt_1', VOTE_ROW, { visible: false })
+    ).rejects.toMatchObject({ statusCode: 409, data: { messageKey: 'voteHiddenOpenBlocked' } })
+
+    const update = fakeDbState.queries.find((q) => q.root === 'update')
+    expect(renderSql(argOf(update, 'where')).sql).toContain('"open" = $')
+    expect(emitVoteStatusChange).not.toHaveBeenCalled()
+  })
+
   it('answers 404 when the vote went away before the update', async () => {
     await expect(
       updateVote(adminEvent, 'evt_1', VOTE_ROW, { name: 'Otra', slug: 'otra' })

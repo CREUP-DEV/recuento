@@ -1,7 +1,7 @@
 import type { H3Event } from 'h3'
 import { and, asc, eq, isNull, ne, sql } from 'drizzle-orm'
 import { db } from '#db'
-import { votes, voteOptions } from '#db/schema'
+import { events, votes, voteOptions } from '#db/schema'
 import { calculateWinners } from '~~/shared/utils/winnerCalculation'
 import { requireEventInAdminScope, requireVoteInAdminScope } from './adminVoteScope'
 import { apiError } from './apiErrors'
@@ -34,6 +34,17 @@ export async function openVote(event: H3Event, eventId: string, voteId: string) 
 
   const updated = await db
     .transaction(async (tx) => {
+      // The event stays visible until this commits: hiding or deleting it
+      // updates this row, so it waits for the open and then sees the open vote,
+      // or commits first and is seen here. Order: event, lock, votes.
+      const [lockedEvent] = await tx
+        .select({ visible: events.visible })
+        .from(events)
+        .where(and(eq(events.id, eventId), isNull(events.deletedAt)))
+        .for('share')
+      if (!lockedEvent) throw apiError(404, 'eventNotFound')
+      if (!lockedEvent.visible) throw apiError(409, 'voteOpenBlockedByHiddenEvent')
+
       await tx.execute(sql`SELECT pg_advisory_xact_lock(${sql.raw(String(OPEN_VOTE_LOCK_KEY))})`)
 
       const [alreadyOpen] = await tx
@@ -53,20 +64,29 @@ export async function openVote(event: H3Event, eventId: string, voteId: string) 
       }
 
       // The checks above read the vote before the lock: another request may
-      // have opened or deleted it since. Only a closed, undeleted vote opens.
+      // have opened, hidden or deleted it since. Only a closed, visible,
+      // undeleted vote opens.
       const [result] = await tx
         .update(votes)
         .set({ open: true, startedAt: sql`now()`, endedAt: null })
-        .where(and(eq(votes.id, voteId), eq(votes.open, false), isNull(votes.deletedAt)))
+        .where(
+          and(
+            eq(votes.id, voteId),
+            eq(votes.open, false),
+            eq(votes.visible, true),
+            isNull(votes.deletedAt)
+          )
+        )
         .returning()
 
       if (!result) {
         const [current] = await tx
-          .select({ deletedAt: votes.deletedAt })
+          .select({ deletedAt: votes.deletedAt, visible: votes.visible })
           .from(votes)
           .where(eq(votes.id, voteId))
           .limit(1)
         if (!current || current.deletedAt) throw apiError(404, 'voteNotFound')
+        if (!current.visible) throw apiError(409, 'voteOpenBlockedByHiddenVote')
         throw apiError(409, 'voteAlreadyOpen')
       }
       return result

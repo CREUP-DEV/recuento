@@ -100,13 +100,15 @@ export async function updateVote(
 ) {
   const voteId = currentVote.id
 
-  if (currentVote.open && data.visible === false) {
-    throw apiError(409, 'voteHiddenOpenBlocked')
-  }
+  // Why this PATCH needs a closed vote, or null when it does not.
+  const openVoteError =
+    data.visible === false
+      ? 'voteHiddenOpenBlocked'
+      : data.minimumVotes !== undefined || data.maxWinners !== undefined
+        ? 'voteResultSettingsLocked'
+        : null
 
-  if (currentVote.open && (data.minimumVotes !== undefined || data.maxWinners !== undefined)) {
-    throw apiError(409, 'voteResultSettingsLocked')
-  }
+  if (currentVote.open && openVoteError) throw apiError(409, openVoteError)
 
   const updateData = pickDefined(data, [
     'name',
@@ -130,11 +132,19 @@ export async function updateVote(
         updateData.slug = await generateVoteSlug(renamedWithoutSlug, eventId, tx, voteId)
       }
       // A vote deleted since the lookup (alone or with its event) is not updated.
-      return tx
+      const inScope = and(eq(votes.id, voteId), eq(votes.eventId, eventId), isNull(votes.deletedAt))
+      const rows = await tx
         .update(votes)
         .set(updateData)
-        .where(and(eq(votes.id, voteId), eq(votes.eventId, eventId), isNull(votes.deletedAt)))
+        .where(openVoteError ? and(inScope, eq(votes.open, false)) : inScope)
         .returning()
+
+      // Opened since the lookup: refused like a vote that was already open.
+      if (rows.length === 0 && openVoteError) {
+        const [current] = await tx.select({ id: votes.id }).from(votes).where(inScope).limit(1)
+        if (current) throw apiError(409, openVoteError)
+      }
+      return rows
     })
     .catch((error: unknown) => {
       if (isVoteSlugConflict(error)) throw apiError(409, 'voteSlugTaken')

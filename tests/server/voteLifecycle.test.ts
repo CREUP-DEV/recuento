@@ -1,6 +1,6 @@
 import type { H3Event } from 'h3'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { auditLog, voteOptions, votes } from '~~/server/db/schema'
+import { auditLog, events, voteOptions, votes } from '~~/server/db/schema'
 import { requireEventInAdminScope, requireVoteInAdminScope } from '~~/server/utils/adminVoteScope'
 import { logError } from '~~/server/utils/logger'
 import { emitVoteClosed, emitVoteStatusChange, emitVoteUpdate } from '~~/server/utils/sseManager'
@@ -77,6 +77,9 @@ function emitterRow(vote: ReturnType<typeof voteRow>, option: ReturnType<typeof 
 const isEmitterQuery = (query: RecordedQuery) =>
   query.root === 'select' && query.calls.some((call) => call.method === 'leftJoin')
 
+/** openVote's check of the event, inside its transaction. */
+const isEventLock = (query: RecordedQuery) => query.root === 'select' && query.table === events
+
 function auditInserts() {
   return fakeDbState.queries.filter((q) => q.root === 'insert' && q.table === auditLog)
 }
@@ -107,6 +110,7 @@ describe('openVote', () => {
     const opened = voteRow({ open: true, startedAt })
     fakeDbState.respond = (query) => {
       if (isEmitterQuery(query)) return options.map((option) => emitterRow(opened, option))
+      if (isEventLock(query)) return [{ visible: true }]
       if (query.root === 'select' && query.table === voteOptions) return options
       if (query.root === 'update' && query.table === votes) return [opened]
       return []
@@ -146,9 +150,11 @@ describe('openVote', () => {
     await expect(openVote(adminEvent, 'event1', 'vote1')).resolves.toEqual(opened)
 
     const inTransaction = fakeDbState.queries.filter((q) => q.transaction > 0)
-    expect(inTransaction.map((q) => q.root)).toEqual(['execute', 'select', 'update'])
-    expect(renderSql(inTransaction[0]!.table).sql).toBe('SELECT pg_advisory_xact_lock(1000001)')
-    expect(argOf(inTransaction[2], 'set')).toMatchObject({ open: true, endedAt: null })
+    expect(inTransaction.map((q) => q.root)).toEqual(['select', 'execute', 'select', 'update'])
+    expect(inTransaction[0]!.table).toBe(events)
+    expect(argOf(inTransaction[0], 'for')).toBe('share')
+    expect(renderSql(inTransaction[1]!.table).sql).toBe('SELECT pg_advisory_xact_lock(1000001)')
+    expect(argOf(inTransaction[3], 'set')).toMatchObject({ open: true, endedAt: null })
     expect(fakeDbState.committed).toEqual([inTransaction[0]!.transaction])
 
     expect(emitVoteStatusChange).toHaveBeenCalledExactlyOnceWith({
@@ -172,7 +178,7 @@ describe('openVote', () => {
     })
   })
 
-  it('opens only a vote that is still closed and not deleted', async () => {
+  it('opens only a vote that is still closed, visible and not deleted', async () => {
     vi.mocked(requireVoteInAdminScope).mockResolvedValue(voteRow() as never)
     respondToOpen([optionRow('yes', 0)])
 
@@ -180,14 +186,15 @@ describe('openVote', () => {
 
     const update = fakeDbState.queries.find((q) => q.root === 'update' && q.table === votes)
     expect(renderSql(argOf(update, 'where'))).toMatchObject({
-      sql: '("votes"."id" = $1 and "votes"."open" = $2 and "votes"."deleted_at" is null)',
-      params: ['vote1', false],
+      sql: '("votes"."id" = $1 and "votes"."open" = $2 and "votes"."visible" = $3 and "votes"."deleted_at" is null)',
+      params: ['vote1', false, true],
     })
   })
 
   it.each([
-    ['opened by another request', [{ deletedAt: null }], 409, 'voteAlreadyOpen'],
-    ['deleted meanwhile', [{ deletedAt: endedAt }], 404, 'voteNotFound'],
+    ['opened by another request', [{ deletedAt: null, visible: true }], 409, 'voteAlreadyOpen'],
+    ['hidden meanwhile', [{ deletedAt: null, visible: false }], 409, 'voteOpenBlockedByHiddenVote'],
+    ['deleted meanwhile', [{ deletedAt: endedAt, visible: false }], 404, 'voteNotFound'],
     ['gone', [], 404, 'voteNotFound'],
   ])(
     'refuses a vote %s after the check, announcing nothing',
@@ -195,6 +202,7 @@ describe('openVote', () => {
       vi.mocked(requireVoteInAdminScope).mockResolvedValue(voteRow() as never)
       fakeDbState.respond = (query) => {
         if (query.root === 'select' && query.table === voteOptions) return [optionRow('yes', 0)]
+        if (isEventLock(query)) return [{ visible: true }]
         const columns = Object.keys((argOf(query, 'select') as object | undefined) ?? {})
         if (query.root === 'select' && columns.includes('deletedAt')) return current
         return []
@@ -210,10 +218,25 @@ describe('openVote', () => {
     }
   )
 
+  it('refuses a vote whose event was hidden after the check', async () => {
+    vi.mocked(requireVoteInAdminScope).mockResolvedValue(voteRow() as never)
+    fakeDbState.respond = (query) => {
+      if (query.root === 'select' && query.table === voteOptions) return [optionRow('yes', 0)]
+      return isEventLock(query) ? [{ visible: false }] : []
+    }
+
+    await expect(openVote(adminEvent, 'event1', 'vote1')).rejects.toMatchObject({
+      statusCode: 409,
+      data: { messageKey: 'voteOpenBlockedByHiddenEvent' },
+    })
+    expect(fakeDbState.queries.some((q) => q.root === 'update')).toBe(false)
+  })
+
   it('answers 409 voteOpenConflict when the single-open index refuses the update', async () => {
     vi.mocked(requireVoteInAdminScope).mockResolvedValue(voteRow() as never)
     fakeDbState.respond = (query) => {
       if (query.root === 'select' && query.table === voteOptions) return [optionRow('yes', 0)]
+      if (isEventLock(query)) return [{ visible: true }]
       if (query.root === 'update' && query.table === votes) {
         throw Object.assign(new Error('duplicate key value'), {
           code: '23505',
@@ -251,6 +274,7 @@ describe('openVote', () => {
     vi.mocked(requireVoteInAdminScope).mockResolvedValue(voteRow() as never)
     fakeDbState.respond = (query) => {
       if (query.root === 'select' && query.table === voteOptions) return [optionRow('yes', 0)]
+      if (isEventLock(query)) return [{ visible: true }]
       if (query.root === 'select' && query.table === votes) {
         return [{ id: 'other', eventId: 'event2', name: 'Otra votación' }]
       }

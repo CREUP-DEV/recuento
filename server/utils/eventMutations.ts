@@ -60,6 +60,17 @@ export async function createAdminEvent(event: H3Event, data: z.infer<typeof crea
   return created
 }
 
+/** An event with an open vote cannot be hidden. */
+async function requireNoOpenVote(executor: Pick<typeof db, 'select'>, eventId: string) {
+  const [openVote] = await executor
+    .select({ id: votes.id })
+    .from(votes)
+    .where(and(eq(votes.eventId, eventId), eq(votes.open, true)))
+    .limit(1)
+
+  if (openVote) throw apiError(409, 'eventHasOpenVote')
+}
+
 /**
  * Applies a validated PATCH to `existing` (an undeleted event, read before the
  * body so an unknown event answers 404 whatever the body holds).
@@ -77,17 +88,7 @@ export async function updateEvent(
     throw apiError(400, 'invalidDateRange')
   }
 
-  if (data.visible === false) {
-    const [openVote] = await db
-      .select({ id: votes.id })
-      .from(votes)
-      .where(and(eq(votes.eventId, id), eq(votes.open, true)))
-      .limit(1)
-
-    if (openVote) {
-      throw apiError(409, 'eventHasOpenVote')
-    }
-  }
+  if (data.visible === false) await requireNoOpenVote(db, id)
 
   const updateData = pickDefined(data, [
     'name',
@@ -117,6 +118,9 @@ export async function updateEvent(
         .where(and(eq(events.id, id), isNull(events.deletedAt)))
         .returning()
       if (rows.length === 0) throw apiError(404, 'eventNotFound')
+      // openVote holds the event FOR SHARE: a vote opened since the check above
+      // has committed by the time the update gets the row, and is seen here.
+      if (data.visible === false) await requireNoOpenVote(tx, id)
       return rows
     })
     .catch((error: unknown) => {
@@ -182,10 +186,9 @@ export async function deleteEvent(event: H3Event, id: string) {
       throw apiError(404, 'eventNotFound')
     }
 
-    // openVote never touches the event row: its lock makes an open that
-    // committed first visible here (and broadcast as closed), and one that
-    // comes later find the vote deleted. Order: event, lock, votes, as in
-    // openVote (lock, votes), so the two cannot deadlock.
+    // An open that committed first is visible here (and broadcast as closed);
+    // one that comes later finds the event deleted. Order: event, lock, votes,
+    // as in openVote, so the two cannot deadlock.
     await tx.execute(sql`SELECT pg_advisory_xact_lock(${sql.raw(String(OPEN_VOTE_LOCK_KEY))})`)
 
     const [openRow] = await tx
