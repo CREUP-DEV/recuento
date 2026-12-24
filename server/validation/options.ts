@@ -44,4 +44,6 @@ export const reorderOptionsSchema = z.object({
 
 export const setCountSchema = z.object({
   count: z.number().int().min(0).max(999_999),
+  // The option version the operator saw when they started editing.
+  expectedVersion: z.number().int().min(0),
 })

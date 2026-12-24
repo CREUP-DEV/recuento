@@ -152,13 +152,13 @@ describe('increment and decrement handlers', () => {
 describe('setOptionCount', () => {
   it('locks the vote, then the option, and audits the count it replaced', async () => {
     fakeDbState.respond = (query) => {
-      if (query.root === 'select' && query.table === voteOptions) return [{ count: 3 }]
-      if (query.root === 'select' && query.table === votes) return [{ id: 'vote1' }]
+      if (query.root === 'select' && query.table === voteOptions) return [optionRow({ count: 3 })]
+      if (query.root === 'select' && query.table === votes) return [{ open: true }]
       if (query.root === 'update') return [optionRow({ count: 12, version: 10 })]
       return []
     }
 
-    await expect(setOptionCount(adminEvent, ref, 12)).resolves.toEqual(
+    await expect(setOptionCount(adminEvent, ref, 12, 9)).resolves.toEqual(
       optionRow({ count: 12, version: 10 })
     )
 
@@ -190,13 +190,13 @@ describe('setOptionCount', () => {
   it('still returns the stored count when the audit insert fails', async () => {
     fakeDbState.respond = (query) => {
       if (query.root === 'insert' && query.table === auditLog) throw new Error('pool timeout')
-      if (query.root === 'select' && query.table === voteOptions) return [{ count: 3 }]
-      if (query.root === 'select' && query.table === votes) return [{ id: 'vote1' }]
+      if (query.root === 'select' && query.table === voteOptions) return [optionRow({ count: 3 })]
+      if (query.root === 'select' && query.table === votes) return [{ open: true }]
       if (query.root === 'update') return [optionRow({ count: 12, version: 10 })]
       return []
     }
 
-    await expect(setOptionCount(adminEvent, ref, 12)).resolves.toEqual(
+    await expect(setOptionCount(adminEvent, ref, 12, 9)).resolves.toEqual(
       optionRow({ count: 12, version: 10 })
     )
 
@@ -212,13 +212,34 @@ describe('setOptionCount', () => {
 
   it('answers 409 and writes no audit when the vote is not open', async () => {
     fakeDbState.respond = (query) =>
-      query.root === 'select' && query.table === voteOptions ? [{ count: 3 }] : []
+      query.root === 'select' && query.table === voteOptions ? [optionRow({ count: 3 })] : []
 
-    await expect(setOptionCount(adminEvent, ref, 12)).rejects.toMatchObject({
+    await expect(setOptionCount(adminEvent, ref, 12, 9)).rejects.toMatchObject({
       statusCode: 409,
       data: { messageKey: 'voteNotOpenOrOptionMissing' },
     })
     expect(queriesOn('insert', auditLog)).toHaveLength(0)
+    expect(emitMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['refuses a count that changed since the operator saw it', 4, 'optionCountChanged'],
+    ['accepts a repeated request that is already stored', 12, null],
+  ])('%s, writing and announcing nothing', async (_label, stored, messageKey) => {
+    const current = optionRow({ count: stored, version: 10 })
+    fakeDbState.respond = (query) => {
+      if (query.root === 'select' && query.table === voteOptions) return [current]
+      if (query.root === 'select' && query.table === votes) return [{ open: true }]
+      return []
+    }
+
+    const result = setOptionCount(adminEvent, ref, 12, 9)
+    if (messageKey) {
+      await expect(result).rejects.toMatchObject({ statusCode: 409, data: { messageKey } })
+    } else {
+      await expect(result).resolves.toEqual(current)
+    }
+    expect(fakeDbState.queries.every((query) => query.root === 'select')).toBe(true)
     expect(emitMock).not.toHaveBeenCalled()
   })
 })

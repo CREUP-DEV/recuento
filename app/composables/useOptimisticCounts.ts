@@ -61,6 +61,11 @@ export function useOptimisticCounts(getOptions: () => CountedOption[]) {
     return Math.max(0, serverState(option).count)
   }
 
+  /** The version of the newest known count, to send with a set count. */
+  function currentVersion(option: CountedOption) {
+    return typeof option.version === 'number' ? serverState(option).version : undefined
+  }
+
   function confirm(optionId: string, state: CountState) {
     const known = confirmed.value[optionId]
     if (known && known.version >= state.version) return
@@ -168,5 +173,5 @@ export function useOptimisticCounts(getOptions: () => CountedOption[]) {
     bursts.value = {}
   }
 
-  return { displayedCount, change, newerThan, hasPending, reset }
+  return { displayedCount, currentVersion, change, newerThan, hasPending, reset }
 }

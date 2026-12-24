@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { getDefaultOptionColor } from '~~/shared/utils/votePresentation'
+import { useCountEdit } from '@/composables/useCountEdit'
 import { isDefaultOptionColorAt } from '@/utils/optionColorDefaults'
 
 const { t } = useI18n()
@@ -9,6 +10,8 @@ interface VoteOption {
   label: string
   color: string | null
   count: number
+  /** Sent back with a set count; /local has none. */
+  version?: number
   shortcut: string | null
   canWin: boolean
 }
@@ -21,6 +24,8 @@ const props = defineProps<{
   isLast: boolean
   locked?: boolean
   active?: boolean
+  /** The count cannot be edited now (a change of it is still being sent). */
+  countEditDisabled?: boolean
   flashing?: boolean
   thresholdReached?: boolean
   isWinner?: boolean
@@ -36,7 +41,7 @@ const emit = defineEmits<{
   increment: []
   decrement: []
   delete: []
-  setCount: [count: number]
+  setCount: [count: number, expectedVersion?: number]
   updateColor: [color: string | null]
   'update-can-win': [canWin: boolean]
   moveUp: []
@@ -65,8 +70,12 @@ function onColorChange(e: Event) {
   emit('updateColor', (e.target as HTMLInputElement).value)
 }
 
-const countInput = ref(String(props.option.count))
-const isEditingCount = ref(false)
+const { countInput, isEditingCount, startEditingCount, confirmCount, cancelCountEdit } =
+  useCountEdit({
+    option: () => props.option,
+    canEdit: () => Boolean(props.active) && !props.countEditDisabled,
+    submit: (count, expectedVersion) => emit('setCount', count, expectedVersion),
+  })
 
 const canShowReorderControls = computed(
   () => !props.locked && !(props.isFirst && props.isLast) && !props.resultsMode
@@ -76,30 +85,6 @@ const canShowDelete = computed(() => !props.active && !props.resultsMode)
 const canShowColorControls = computed(() => !props.active && !props.resultsMode)
 const canShowCanWin = computed(() => !props.active && !props.resultsMode)
 const canShowCount = computed(() => !props.hideCount)
-
-watch(
-  () => props.option.count,
-  (val) => {
-    if (!isEditingCount.value) countInput.value = String(val)
-  }
-)
-
-function confirmCount() {
-  const val = parseInt(countInput.value, 10)
-  if (!Number.isNaN(val) && val >= 0) emit('setCount', val)
-  countInput.value = String(Number.isNaN(val) || val < 0 ? props.option.count : val)
-  isEditingCount.value = false
-}
-
-function startEditingCount() {
-  if (!props.active) return
-  isEditingCount.value = true
-}
-
-function cancelCountEdit() {
-  countInput.value = String(props.option.count)
-  isEditingCount.value = false
-}
 
 watch(isEditingCount, async (editing) => {
   if (!editing) return
@@ -273,6 +258,7 @@ watch(isEditingCount, async (editing) => {
             :class="isMd ? 'w-12 text-base' : 'w-11 text-sm'"
             :aria-label="t('admin.editCount')"
             :title="t('admin.editCount')"
+            :disabled="countEditDisabled"
             @click="startEditingCount"
           >
             {{ option.count }}

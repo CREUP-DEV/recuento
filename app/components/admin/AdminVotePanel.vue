@@ -45,9 +45,13 @@ const { launchConfetti } = useConfetti()
 // +1, -1, set count, undo and redo, with their requests and toasts
 // (useAdminVoteCounts over useOptimisticCounts and useCountHistory).
 
+const isTogglingOpen = ref(false)
+
 const {
   displayOptions,
   getDisplayedCount,
+  hasPendingCount,
+  settleCounts,
   canUndo,
   canRedo,
   clearHistory,
@@ -61,6 +65,7 @@ const {
 } = useAdminVoteCounts({
   vote: () => props.vote,
   eventId: () => props.eventId,
+  isPaused: () => isTogglingOpen.value,
   refresh: () => emit('refresh'),
   updateOption: (optionId, fields) => emit('update-option', optionId, fields),
 })
@@ -68,17 +73,28 @@ const {
 const { flashingOptionId, flashOption } = useVoteKeyboard(
   computed(() => displayOptions.value),
   (optionId) => incrementOption(optionId),
-  computed(() => props.vote.open),
+  // A collapsed card shows no counters: a key pressed then must not count.
+  computed(() => props.vote.open && props.expanded && !isTogglingOpen.value),
   () => undoLastVote(),
   () => redoLastVote()
 )
 
+// A tap on a button does not blur an input on iOS: finish a count edit first,
+// so the typed number is sent before what the button does.
+function commitCountEdit() {
+  if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur()
+}
+
 function incrementAndFlash(optionId: string) {
+  commitCountEdit()
+  if (isTogglingOpen.value) return
   void incrementOption(optionId)
   flashOption(optionId)
 }
 
 function decrementAndFlash(optionId: string) {
+  commitCountEdit()
+  if (isTogglingOpen.value) return
   const option = displayOptions.value.find((entry) => entry.id === optionId)
   if (!option || option.count <= 0) return
   void decrementOption(optionId)
@@ -143,15 +159,30 @@ async function copyResults() {
 
 const showDeleteVoteModal = ref(false)
 const showSettingsModal = ref(false)
-const isTogglingOpen = ref(false)
 
 async function toggleOpen() {
   if (isTogglingOpen.value) return
   const action = props.vote.open ? 'close' : 'open'
+  commitCountEdit()
   isTogglingOpen.value = true
-  // An undo still waiting for its click must not land after the open/close.
-  beginOpenToggle()
   try {
+    if (action === 'close') {
+      // The result must hold every count the operator sees: wait for the
+      // changes in flight (new ones are paused) and stay open if one failed.
+      const stored = await settleCounts()
+      // Another admin closed it meanwhile.
+      if (!props.vote.open) return
+      if (!stored) {
+        toast.add({
+          title: t('admin.toasts.closeBlockedByCount'),
+          description: t('admin.toasts.closeBlockedByCountDescription'),
+          color: 'warning',
+        })
+        return
+      }
+    }
+    // An undo still waiting for its click must not land after the open/close.
+    beginOpenToggle()
     const res = await $fetch<ApiResponse<AdminVoteOpenedDto | AdminVoteClosedDto>>(
       `/api/admin/events/${props.eventId}/votes/${props.vote.id}/${action}`,
       { method: 'POST' }
@@ -553,11 +584,12 @@ useEventListener(window, 'beforeunload', (e: BeforeUnloadEvent) => {
           :is-last="index === displayOptions.length - 1"
           :locked="true"
           :active="vote.open"
+          :count-edit-disabled="isTogglingOpen || hasPendingCount(option.id)"
           :threshold-reached="getThresholdReached(option)"
           @increment="incrementAndFlash(option.id)"
           @decrement="decrementAndFlash(option.id)"
           @delete="pendingDeleteOptionId = option.id"
-          @set-count="(count) => setOptionCount(option.id, count)"
+          @set-count="(count, expectedVersion) => setOptionCount(option.id, count, expectedVersion)"
           @update-color="(color) => updateOptionColor(option.id, color)"
         />
       </div>

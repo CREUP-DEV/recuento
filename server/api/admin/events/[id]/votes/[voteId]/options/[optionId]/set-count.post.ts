@@ -9,7 +9,9 @@ export default defineEventHandler(async (event) => {
   const optionId = getRouterParam(event, 'optionId')
   if (!eventId || !optionId || !voteId) throw apiError(400, 'requiredIds')
 
-  const { count } = await readValidatedJsonBody(event, setCountSchema)
+  const { count, expectedVersion } = await readValidatedJsonBody(event, setCountSchema)
 
-  return { data: await setOptionCount(event, { eventId, voteId, optionId }, count) }
+  return {
+    data: await setOptionCount(event, { eventId, voteId, optionId }, count, expectedVersion),
+  }
 })

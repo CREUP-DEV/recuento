@@ -11,8 +11,10 @@ import {
   type CountUndoGate,
   useCountHistory,
 } from '@/composables/useCountHistory'
+import { getApiErrorDetails } from '@/composables/useApiErrorMessage'
 import { useOptimisticCounts } from '@/composables/useOptimisticCounts'
 import { resolveCountChangeFollowUp } from '@/utils/countChangeOutcome'
+import { createCountRequestQueue } from '@/utils/countRequestQueue'
 
 type CountAction = 'increment' | 'decrement' | 'set-count'
 
@@ -23,9 +25,16 @@ const COUNT_REQUEST_TIMEOUT_MS = 10_000
 // statement_timeout (30 s): by then a click without an answer is stored or not.
 const COUNT_SETTLE_RECHECK_MS = 65_000
 
+interface CountChangeOptions {
+  body?: { count: number; expectedVersion?: number }
+  gate?: CountUndoGate
+}
+
 export interface AdminVoteCountsDeps {
   vote: () => AdminPanelVote
   eventId: () => string
+  /** The vote is being opened or closed: no new count change starts. */
+  isPaused: () => boolean
   /** Reload the event (the panel's `refresh` event). */
   refresh: () => void
   /** Hand a confirmed count to the page (the panel's `update-option` event). */
@@ -49,8 +58,9 @@ export function useAdminVoteCounts(deps: AdminVoteCountsDeps) {
   const { getApiErrorDescription } = useApiErrorMessage()
 
   const counts = useOptimisticCounts(() => deps.vote().options)
+  const canCount = () => deps.vote().open && !deps.isPaused()
   const countHistory = useCountHistory({
-    isOpen: () => deps.vote().open,
+    isOpen: canCount,
     getDisplayedCount: (optionId) => getDisplayedCount(optionId),
     sendCountChange: (optionId, action, gate) =>
       sendCountChange(optionId, action, action === 'increment' ? 1 : -1, gate ? { gate } : {}),
@@ -62,6 +72,7 @@ export function useAdminVoteCounts(deps: AdminVoteCountsDeps) {
       ...o,
       shortcut: getVoteShortcut(index),
       count: counts.displayedCount(o),
+      version: counts.currentVersion(o),
     }))
   )
 
@@ -92,19 +103,35 @@ export function useAdminVoteCounts(deps: AdminVoteCountsDeps) {
     if (settleRecheckTimer) clearTimeout(settleRecheckTimer)
   })
 
+  const requests = createCountRequestQueue()
+
   // Applies `delta` at once and sends the request; resolveCountChangeFollowUp
   // says what each outcome means. With `gate` (an undo), the request waits for
   // that earlier click and is not sent ('skipped', rolled back silently) unless
   // the click was stored and the gate's epoch still matches
   // (countHistory.passUndoGate).
-  async function sendCountChange(
+  function sendCountChange(
     optionId: string,
     action: CountAction,
     delta: number,
-    options: { body?: { count: number }; gate?: CountUndoGate } = {}
+    options: CountChangeOptions = {}
+  ): Promise<CountOutcome> {
+    return requests.add(optionId, action === 'set-count', (setCountBefore) =>
+      runCountChange(optionId, action, delta, options, setCountBefore)
+    )
+  }
+
+  async function runCountChange(
+    optionId: string,
+    action: CountAction,
+    delta: number,
+    options: CountChangeOptions,
+    setCountBefore: Promise<unknown> | undefined
   ): Promise<CountOutcome> {
     const result = await counts.change(optionId, delta, async () => {
-      // Only an undo waits: every other request is sent without yielding.
+      // Only an undo, or a click right after a set count, waits: every other
+      // request is sent without yielding.
+      if (setCountBefore) await setCountBefore
       if (options.gate) await countHistory.passUndoGate(optionId, options.gate)
       const res = await $fetch<ApiResponse<AdminOptionCountDto>>(
         `/api/admin/events/${deps.eventId()}/votes/${deps.vote().id}/options/${optionId}/${action}`,
@@ -127,10 +154,11 @@ export function useAdminVoteCounts(deps: AdminVoteCountsDeps) {
         color: 'warning',
       })
     } else if (followUp.toast === 'error' && result.status !== 'ok') {
+      const isConflict = getApiErrorDetails(result.error).messageKey === 'optionCountChanged'
       toast.add({
-        title: t('common.error'),
+        title: isConflict ? t('admin.toasts.countConflict') : t('common.error'),
         description: getApiErrorDescription(result.error),
-        color: 'error',
+        color: isConflict ? 'warning' : 'error',
       })
     }
     return followUp.outcome
@@ -169,22 +197,25 @@ export function useAdminVoteCounts(deps: AdminVoteCountsDeps) {
   }
 
   async function decrementOption(optionId: string) {
-    if (!deps.vote().open) return
+    if (!canCount()) return
     const current = getDisplayedCount(optionId)
     if (current === null || current <= 0) return
     clearRedoHistory()
     await sendCountChange(optionId, 'decrement', -1)
   }
 
-  async function setOptionCount(optionId: string, count: number) {
-    if (!deps.vote().open) return
+  /** `expectedVersion`: the option version shown when the operator started editing. */
+  async function setOptionCount(optionId: string, count: number, expectedVersion?: number) {
+    if (!canCount()) return
     const current = getDisplayedCount(optionId)
-    if (current === null) return
+    if (current === null || current === count) return
     // Clears the history; a waiting undo on this option must not land after the
     // count set here.
     countHistory.beginSetCount(optionId)
     toast.add({ title: t('admin.toasts.historyCleared'), color: 'neutral', duration: 2000 })
-    await sendCountChange(optionId, 'set-count', count - current, { body: { count } })
+    await sendCountChange(optionId, 'set-count', count - current, {
+      body: { count, expectedVersion },
+    })
   }
 
   /** Before an open or close: an undo still waiting for its click must not land after it. */
@@ -201,6 +232,8 @@ export function useAdminVoteCounts(deps: AdminVoteCountsDeps) {
   return {
     displayOptions,
     getDisplayedCount,
+    hasPendingCount: counts.hasPending,
+    settleCounts: requests.settle,
     canUndo,
     canRedo,
     clearHistory,

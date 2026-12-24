@@ -36,6 +36,7 @@ export const API_ERROR_KEYS = [
   'missingUpdateFields',
   'notFound',
   'optionChangeWhileOpen',
+  'optionCountChanged',
   'optionNotFound',
   'requiredEventId',
   'requiredId',

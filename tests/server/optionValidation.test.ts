@@ -70,11 +70,17 @@ describe('reorderOptionsSchema', () => {
 
 describe('setCountSchema', () => {
   it('accepts whole counts from 0 to 999999', () => {
-    expect(setCountSchema.parse({ count: 0 })).toEqual({ count: 0 })
-    expect(setCountSchema.parse({ count: 999_999 })).toEqual({ count: 999_999 })
+    for (const count of [0, 999_999]) {
+      const body = { count, expectedVersion: 0 }
+      expect(setCountSchema.parse(body)).toEqual(body)
+    }
   })
 
   it.each([[-1], [1_000_000], [1.5], ['5'], [null]])('rejects %s', (count) => {
-    expect(errorKey(setCountSchema, { count })).toBe('invalidRequestBody')
+    expect(errorKey(setCountSchema, { count, expectedVersion: 0 })).toBe('invalidRequestBody')
+  })
+
+  it('requires the version the operator saw', () => {
+    expect(errorKey(setCountSchema, { count: 1 })).toBe('invalidRequestBody')
   })
 })

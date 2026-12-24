@@ -106,7 +106,7 @@ const openActionLabel = computed(() =>
               color="neutral"
               size="xs"
               :disabled="!canUndo"
-              aria-keyshortcuts="Backspace"
+              :aria-keyshortcuts="expanded ? 'Backspace' : undefined"
               @click="emit('undo')"
             >
               {{ t('admin.undoLastVoteButton') }}
@@ -121,7 +121,7 @@ const openActionLabel = computed(() =>
               color="neutral"
               size="xs"
               :disabled="!canRedo"
-              aria-keyshortcuts="Shift+Backspace"
+              :aria-keyshortcuts="expanded ? 'Shift+Backspace' : undefined"
               @click="emit('redo')"
             >
               {{ t('admin.redoLastVoteButton') }}

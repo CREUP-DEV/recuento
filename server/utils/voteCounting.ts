@@ -84,14 +84,31 @@ export async function changeOptionCount(ref: OptionRef, change: CountChange) {
   return updated
 }
 
-/** Sets the final count by hand; audited with the count it replaced. */
-export async function setOptionCount(event: H3Event, ref: OptionRef, count: number) {
+/**
+ * Sets the final count by hand; audited with the count it replaced.
+ *
+ * `expectedVersion` is the version the operator was looking at: if the count
+ * changed since, it answers 409 instead of overwriting votes they never saw.
+ * When the option already holds `count` (a retry whose first answer was lost,
+ * two operators typing the same number) nothing is written, announced or
+ * audited, whatever the version.
+ */
+export async function setOptionCount(
+  event: H3Event,
+  ref: OptionRef,
+  count: number,
+  expectedVersion: number
+) {
   const result = await db.transaction(async (tx) => {
     // Lock the vote before the option, the order the guarded update uses, so
     // this never deadlocks with an increment and a pending close.
-    await tx.select({ id: votes.id }).from(votes).where(eq(votes.id, ref.voteId)).for('share')
+    const [vote] = await tx
+      .select({ open: votes.open })
+      .from(votes)
+      .where(and(eq(votes.id, ref.voteId), eq(votes.eventId, ref.eventId), isNull(votes.deletedAt)))
+      .for('share')
     const [previous] = await tx
-      .select({ count: voteOptions.count })
+      .select()
       .from(voteOptions)
       .where(
         and(
@@ -102,11 +119,16 @@ export async function setOptionCount(event: H3Event, ref: OptionRef, count: numb
       )
       .for('update')
 
+    if (!vote?.open || !previous) throw apiError(409, 'voteNotOpenOrOptionMissing')
+    if (previous.count === count) return { updated: previous, previousCount: count }
+    if (previous.version !== expectedVersion) throw apiError(409, 'optionCountChanged')
+
     const updated = await updateOptionCountIfOpen(tx, ref, count)
-    return updated ? { updated, previousCount: previous?.count ?? null } : null
+    if (!updated) throw apiError(409, 'voteNotOpenOrOptionMissing')
+    return { updated, previousCount: previous.count }
   })
 
-  if (!result) throw apiError(409, 'voteNotOpenOrOptionMissing')
+  if (result.previousCount === result.updated.count) return result.updated
 
   emitVoteCountUpdate(ref.voteId)
   await writeAuditLog(event, {
