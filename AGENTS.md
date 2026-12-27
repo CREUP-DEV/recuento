@@ -57,7 +57,7 @@ i18n/locales/       es.json, en.json
 drizzle/            Migrations
 ops/                migrate.mjs, start.mjs
 scripts/            verify.mjs (the pre-deploy gate), build-ops.mjs (bundles ops/*.mjs into dist/ops for the image)
-tests/              Vitest suites (tests/app, tests/server, tests/shared, tests/ops), helpers/h3.ts, helpers/fakeDb.ts and helpers/fakeEventSource.ts
+tests/              Vitest suites (tests/app, tests/server, tests/shared, tests/ops), helpers/h3.ts, helpers/fakeDb.ts, helpers/googleSignIn.ts and helpers/fakeEventSource.ts; `*.db.test.ts` need TEST_DATABASE_URL (an empty throwaway PostgreSQL database with "test" in its name) and are skipped without it
 deploy/             Deployment templates (NGINX vhost and maintenance page)
 docker-compose.production.example.yml
 ```
@@ -105,8 +105,12 @@ docker-compose.production.example.yml
 - The middleware also enforces the same-origin check for unsafe methods (`server/utils/adminRequestProtection.ts`). Behind NGINX it depends on `Host` and `X-Forwarded-Proto` being forwarded.
 - `requireAuth(event)` returns the verified session inside handlers.
 - Session cached on `event.context.adminSession`.
-- Authorization: `ADMIN_EMAILS` env var (comma/whitespace separated) always grants access.
-- Sign-in itself is gated in `server/utils/auth.ts` through better-auth `databaseHooks` (`user.create.before` and `session.create.before`): new non-admin Google accounts get no user row, and no account without admin access (new or returning) gets a session. Rows created before this gate existed are not removed. Refusals land on `/admin/login?error=...` (`onAPIError.errorURL`). better-auth has no `callbacks.signIn` option.
+- An account is its Google `sub`, never its address. `checkAdminIdentity` (`server/utils/adminAccess.ts`) decides, in this order: the address is in `ADMIN_EMAILS` (comma/whitespace separated, the reserve way in, always grants); an active `admin_access` row is bound to the `sub` (`google_sub`), whose shown email then follows the account (an unbound row that already has the new address decides instead: inactive it refuses, active the two merge into it, so an account never keeps a second row that lets it in); an active row has the address and no `google_sub`, and binds to it. A row bound to another account never grants by address. Always pass it `loadAdminIdentity(userId)`, never `session.user.email`.
+- `google_sub` never leaves the server: select `adminAccessPublicColumns` for responses and audit rows.
+- «Relink» (`POST /api/admin/access/[id]/relink`, `relinkAdminAccess` in `server/utils/accountSessions.ts`) is for an account deleted and created again in Google: it deletes the users of that entry through better-auth's `internalAdapter` (nothing else references `users`) and empties `google_sub`.
+- Sign-in itself is gated in `server/utils/auth.ts` through better-auth's `user.validateUserInfo` (`validateGoogleIdentity`, `server/utils/googleIdentity.ts`), which also refuses with `identity_conflict` an address another Google account holds here (an `ADMIN_EMAILS` one is relinked on the spot instead), and `databaseHooks.session.create.before`. `overrideUserInfoOnSignIn` depends on that guard: never keep the first without the second. New non-admin Google accounts get no user row, and no account without admin access (new or returning) gets a session. Rows created before this gate existed are not removed. Refusals land on `/admin/login?error=...` (`onAPIError.errorURL`). better-auth has no `callbacks.signIn` option.
+- `requireAuth` reads the session with `disableCookieCache`, so a closed session ends at once.
+- `POST /api/internal/sessions/revoke` (`{ google_sub }` → `{ matched }`) closes every session of an account for the Intranet. It is outside `/api/admin` and guarded by `assertServiceToken` (`SESSION_REVOKE_TOKEN`); NGINX answers 404 to `/api/internal/` from outside. The contract is the same in `asambleas` and `web`.
 - `/api/admin/session` returns `{ authenticated, envAdmin }` and should remain `Cache-Control: no-store`.
 
 ### SSE (Server-Sent Events)

@@ -1,6 +1,6 @@
 import { defineEventHandler, type H3Event } from 'h3'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { isAdminEmailAuthorized } from '~~/server/utils/adminAccess'
+import { isAdminIdentityAuthorized, loadAdminIdentity } from '~~/server/utils/adminAccess'
 import { auth } from '~~/server/utils/auth'
 import { requireAuth } from '~~/server/utils/requireAuth'
 import { runHandler } from '../helpers/h3'
@@ -9,12 +9,14 @@ import { runHandler } from '../helpers/h3'
 // the real modules first to automock them.
 vi.mock('~~/server/utils/auth', () => ({ auth: { api: { getSession: vi.fn() } } }))
 vi.mock('~~/server/utils/adminAccess', () => ({
-  isAdminEmailAuthorized: vi.fn(),
-  normalizeAdminEmail: (email: string) => email.trim().toLowerCase(),
+  isAdminIdentityAuthorized: vi.fn(),
+  loadAdminIdentity: vi.fn(),
 }))
 
 const getSession = vi.mocked(auth.api.getSession) as unknown as ReturnType<typeof vi.fn>
-const isAuthorized = vi.mocked(isAdminEmailAuthorized)
+const isAuthorized = vi.mocked(isAdminIdentityAuthorized)
+const loadIdentity = vi.mocked(loadAdminIdentity)
+const identity = { email: 'admin@example.com', googleSub: '100' }
 
 function sessionFor(email: string | null) {
   return { user: { id: 'u1', email }, session: { id: 's1' } }
@@ -34,6 +36,8 @@ beforeEach(() => {
   getSession.mockReset()
   isAuthorized.mockReset()
   isAuthorized.mockResolvedValue(true)
+  loadIdentity.mockReset()
+  loadIdentity.mockResolvedValue(identity)
 })
 
 describe('requireAuth', () => {
@@ -56,6 +60,14 @@ describe('requireAuth', () => {
     expect(headers.get('cookie')).toBe('better-auth.session_token=abc')
   })
 
+  it('skips the cookie cache, so a closed session ends at once, and never refreshes', async () => {
+    getSession.mockResolvedValue(null)
+    await runHandler(handlerCalling())
+    expect(getSession.mock.calls[0]?.[0]).toMatchObject({
+      query: { disableCookieCache: true, disableRefresh: true },
+    })
+  })
+
   it('answers 403 forbidden for a signed-in email without admin access', async () => {
     getSession.mockResolvedValue(sessionFor('someone@example.com'))
     isAuthorized.mockResolvedValue(false)
@@ -74,19 +86,17 @@ describe('requireAuth', () => {
     expect(res.json).toMatchObject({ message: 'forbidden', data: { messageKey: 'forbidden' } })
   })
 
-  it('checks admin access with the normalised email', async () => {
-    getSession.mockResolvedValue(sessionFor('  Admin@Example.COM '))
+  it('checks the stored identity of the user, not the address in the session', async () => {
+    getSession.mockResolvedValue(sessionFor('before-rename@example.com'))
     const res = await runHandler(handlerCalling())
     expect(res.status).toBe(200)
-    expect(isAuthorized).toHaveBeenCalledWith('admin@example.com')
+    expect(loadIdentity).toHaveBeenCalledWith('u1')
+    expect(isAuthorized).toHaveBeenCalledWith(identity)
   })
 
-  it.each([
-    ['an empty', ''],
-    ['a whitespace-only', '   '],
-    ['a null', null],
-  ])('answers 403 for a session with %s email without querying access', async (_label, email) => {
-    getSession.mockResolvedValue(sessionFor(email))
+  it('answers 403 when the user no longer exists, without querying access', async () => {
+    getSession.mockResolvedValue(sessionFor('admin@example.com'))
+    loadIdentity.mockResolvedValue(null)
     const res = await runHandler(handlerCalling())
     expect(res.status).toBe(403)
     expect(res.json).toMatchObject({ data: { messageKey: 'forbidden' } })

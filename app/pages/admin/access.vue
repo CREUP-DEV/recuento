@@ -22,6 +22,7 @@ const meta = computed(() => data.value?.meta ?? { total: 0, active: 0, env: 0 })
 const email = ref('')
 const isSubmitting = ref(false)
 const busyId = ref<string | null>(null)
+const relinkItem = ref<AdminAccessItemDto | null>(null)
 
 function formatLastAccess(value: string | null) {
   return value ? formatDateTimeShort(value) : t('admin.accessNeverUsed')
@@ -71,6 +72,27 @@ async function toggleAccess(item: AdminAccessItemDto) {
   } catch (error) {
     toast.add({
       title: t('admin.toasts.accessUpdateError'),
+      description: getApiErrorDescription(error),
+      color: 'error',
+    })
+  } finally {
+    busyId.value = null
+  }
+}
+
+async function relinkAccess() {
+  const item = relinkItem.value
+  if (!item?.databaseId) return
+
+  busyId.value = item.id
+  try {
+    await $fetch(`/api/admin/access/${item.databaseId}/relink`, { method: 'POST' })
+    relinkItem.value = null
+    toast.add({ title: t('admin.toasts.accessRelinked'), color: 'success' })
+    await refresh()
+  } catch (error) {
+    toast.add({
+      title: t('admin.toasts.accessRelinkError'),
       description: getApiErrorDescription(error),
       color: 'error',
     })
@@ -165,7 +187,17 @@ async function deleteAccess(item: AdminAccessItemDto) {
           </p>
         </div>
 
-        <div class="flex shrink-0 gap-2">
+        <div class="flex shrink-0 flex-wrap gap-2">
+          <UButton
+            v-if="item.databaseId && item.linked && !item.protectedByEnv"
+            icon="i-tabler-link"
+            variant="outline"
+            color="neutral"
+            :loading="busyId === item.id"
+            @click="relinkItem = item"
+          >
+            {{ t('admin.accessRelink') }}
+          </UButton>
           <UButton
             v-if="item.databaseId"
             variant="outline"
@@ -189,5 +221,23 @@ async function deleteAccess(item: AdminAccessItemDto) {
 
       <p v-if="!items.length" class="text-muted py-10 text-center">{{ t('admin.accessEmpty') }}</p>
     </div>
+
+    <UModal
+      :open="relinkItem !== null"
+      :title="t('admin.accessRelinkTitle')"
+      :description="t('admin.accessRelinkConfirm', { email: relinkItem?.email ?? '' })"
+      @update:open="(open: boolean) => !open && (relinkItem = null)"
+    >
+      <template #footer>
+        <div class="flex w-full flex-wrap justify-end gap-2">
+          <UButton variant="outline" color="neutral" @click="relinkItem = null">
+            {{ t('admin.cancel') }}
+          </UButton>
+          <UButton icon="i-tabler-link" :loading="busyId !== null" @click="relinkAccess">
+            {{ t('admin.accessRelink') }}
+          </UButton>
+        </div>
+      </template>
+    </UModal>
   </div>
 </template>

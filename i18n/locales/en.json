@@ -190,6 +190,9 @@
     "accessDisable": "Disable",
     "accessEnable": "Enable",
     "accessDelete": "Delete access",
+    "accessRelink": "Relink",
+    "accessRelinkTitle": "Relink this access entry?",
+    "accessRelinkConfirm": "Use this if the account {email} was deleted and created again in Google. Its sessions will be closed, and the next account that signs in with that address will take over the access.",
     "accessEmpty": "No access entries configured.",
     "toasts": {
       "eventUpdated": "Event updated",
@@ -231,6 +234,8 @@
       "accessUpdated": "Access updated",
       "accessUpdateError": "Access could not be updated",
       "accessDeleted": "Access deleted",
+      "accessRelinked": "Access ready to be linked again",
+      "accessRelinkError": "The access entry could not be relinked",
       "accessDeleteError": "Access could not be deleted"
     },
     "bannerPreviewAlt": "Banner for {name}"
@@ -238,6 +243,7 @@
   "auth": {
     "accessTitle": "Access",
     "accessDenied": "You do not have permission to access this page",
+    "identityConflict": "This address used to belong to another Google account. Ask another administrator to press “Relink” in Access",
     "signInProviderError": "Sign-in could not be completed with the selected account",
     "signInError": "Sign-in is not available right now",
     "signInWithGoogle": "Sign in with Google",

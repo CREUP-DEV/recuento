@@ -141,6 +141,9 @@ export const adminAccess = pgTable(
   {
     id: text('id').primaryKey().$defaultFn(cuid),
     email: text('email').notNull(),
+    // Google's stable account id (`sub`), empty until the first sign-in binds
+    // the entry (checkAdminIdentity). The email is then only what is shown.
+    googleSub: text('google_sub'),
     active: boolean('active').default(true).notNull(),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' })
@@ -148,7 +151,10 @@ export const adminAccess = pgTable(
       .notNull()
       .$onUpdate(() => sql`now()`),
   },
-  (table) => [uniqueIndex('idx_admin_access_email_unique').on(table.email)]
+  (table) => [
+    uniqueIndex('idx_admin_access_email_unique').on(table.email),
+    uniqueIndex('idx_admin_access_google_sub_unique').on(table.googleSub),
+  ]
 )
 
 export const auditLog = pgTable(

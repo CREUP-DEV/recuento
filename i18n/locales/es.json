@@ -190,6 +190,9 @@
     "accessDisable": "Desactivar",
     "accessEnable": "Activar",
     "accessDelete": "Eliminar acceso",
+    "accessRelink": "Volver a vincular",
+    "accessRelinkTitle": "¿Volver a vincular este acceso?",
+    "accessRelinkConfirm": "Úsalo si la cuenta {email} se ha borrado y creado de nuevo en Google. Se cerrarán sus sesiones, y la próxima cuenta que entre con esa dirección se quedará con el acceso.",
     "accessEmpty": "No hay accesos configurados.",
     "toasts": {
       "eventUpdated": "Evento actualizado",
@@ -231,6 +234,8 @@
       "accessUpdated": "Acceso actualizado",
       "accessUpdateError": "No se pudo actualizar el acceso",
       "accessDeleted": "Acceso eliminado",
+      "accessRelinked": "Acceso listo para vincularse de nuevo",
+      "accessRelinkError": "No se pudo volver a vincular el acceso",
       "accessDeleteError": "No se pudo eliminar el acceso"
     },
     "bannerPreviewAlt": "Banner de {name}"
@@ -238,6 +243,7 @@
   "auth": {
     "accessTitle": "Acceso",
     "accessDenied": "No tienes permiso para acceder a esta página",
+    "identityConflict": "Esta dirección pertenecía antes a otra cuenta de Google. Pide a otra persona administradora que pulse «Volver a vincular» en Accesos",
     "signInProviderError": "No se pudo completar el inicio de sesión con la cuenta seleccionada",
     "signInError": "No se ha podido iniciar sesión en este momento",
     "signInWithGoogle": "Iniciar sesión con Google",

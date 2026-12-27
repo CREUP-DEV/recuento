@@ -1,19 +1,10 @@
 import { betterAuth } from 'better-auth'
 import { drizzleAdapter } from 'better-auth/adapters/drizzle'
-import { APIError } from 'better-auth/api'
-import { eq } from 'drizzle-orm'
 import { getOptionalConfigUrl, requireConfigString } from '~~/shared/utils/config'
 import { db } from '#db'
 import { users, sessions, accounts, verifications } from '#db/schema'
-import { isAdminEmailAuthorized, normalizeAdminEmail } from './adminAccess'
-
-// Becomes the `?error=admin_access_required` code on the login page.
-const ADMIN_ACCESS_REQUIRED = 'admin access required'
-
-async function isAllowedToSignIn(email: string | null | undefined) {
-  const normalizedEmail = email ? normalizeAdminEmail(email) : ''
-  return Boolean(normalizedEmail) && (await isAdminEmailAuthorized(normalizedEmail))
-}
+import { isAdminIdentityAuthorized, loadAdminIdentity } from './adminAccess'
+import { validateGoogleIdentity } from './googleIdentity'
 
 function getAuthBaseUrl() {
   return (
@@ -70,6 +61,10 @@ export const auth = betterAuth({
     google: {
       clientId: requireConfigString(process.env.GOOGLE_CLIENT_ID, 'GOOGLE_CLIENT_ID'),
       clientSecret: requireConfigString(process.env.GOOGLE_CLIENT_SECRET, 'GOOGLE_CLIENT_SECRET'),
+      // Each sign-in refreshes the name, the photo and the address, so an
+      // account renamed in Google shows its new one. Safe only because access
+      // follows the `sub` (validateGoogleIdentity).
+      overrideUserInfoOnSignIn: true,
     },
   },
   session: {
@@ -77,7 +72,7 @@ export const auth = betterAuth({
     updateAge: 60 * 60 * 24, // 1 day
     cookieCache: {
       enabled: true,
-      maxAge: 60, // 1 minute — keeps revocation effective during live voting
+      maxAge: 60, // 1 minute, for the browser's own get-session; requireAuth skips it
     },
   },
   advanced: {
@@ -92,34 +87,23 @@ export const auth = betterAuth({
       },
     },
   },
-  // Only admins may sign in at all. better-auth has no `callbacks.signIn`
-  // (that is a NextAuth option): the gate lives in the database hooks.
-  // - user.create.before keeps non-admin Google accounts from leaving a user
-  //   row behind; the OAuth callback redirects with `?error=admin_access_required`.
-  // - session.create.before also refuses returning users whose access was
-  //   revoked; returning `false` aborts the session, and the OAuth callback
-  //   redirects with `?error=unable_to_create_session`.
-  // requireAuth still re-checks the allowlist on every admin request.
+  // Only admins may sign in at all, and an account is its Google `sub`.
+  // - user.validateUserInfo runs before a user is created, joined or returned
+  //   to: it refuses with `?error=identity_conflict` an address that belongs
+  //   to another Google account, and with `?error=admin_access_required` an
+  //   account without access, which so leaves no user row behind.
+  // - session.create.before checks again what was stored; returning `false`
+  //   aborts the session (`?error=unable_to_create_session`).
+  // requireAuth still re-checks access on every admin request.
+  user: {
+    validateUserInfo: validateGoogleIdentity,
+  },
   databaseHooks: {
-    user: {
-      create: {
-        before: async (user) => {
-          if (!(await isAllowedToSignIn(user.email))) {
-            throw new APIError('FORBIDDEN', { message: ADMIN_ACCESS_REQUIRED })
-          }
-        },
-      },
-    },
     session: {
       create: {
         before: async (session) => {
-          const [user] = await db
-            .select({ email: users.email })
-            .from(users)
-            .where(eq(users.id, session.userId))
-            .limit(1)
-
-          if (!(await isAllowedToSignIn(user?.email))) {
+          const identity = await loadAdminIdentity(session.userId)
+          if (!identity || !(await isAdminIdentityAuthorized(identity))) {
             return false
           }
         },

@@ -37,10 +37,10 @@ watch(
   () => route.query.error,
   (queryError) => {
     if (typeof queryError === 'string' && queryError.length > 0) {
-      // Codes set by the sign-in gate in server/utils/auth.ts.
-      error.value = ADMIN_REFUSAL_ERRORS.has(queryError)
-        ? t('auth.accessDenied')
-        : t('auth.signInProviderError')
+      // Codes set by the sign-in gate in server/utils/googleIdentity.ts and auth.ts.
+      if (queryError === 'identity_conflict') error.value = t('auth.identityConflict')
+      else if (ADMIN_REFUSAL_ERRORS.has(queryError)) error.value = t('auth.accessDenied')
+      else error.value = t('auth.signInProviderError')
     }
   },
   { immediate: true }

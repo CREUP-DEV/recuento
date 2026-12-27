@@ -1,7 +1,7 @@
 import { defineEventHandler } from 'h3'
 import { db } from '#db'
 import { adminAccess } from '#db/schema'
-import { normalizeAdminEmail } from '#server-utils/adminAccess'
+import { adminAccessPublicColumns, normalizeAdminEmail } from '#server-utils/adminAccess'
 import { writeAuditLog } from '#server-utils/auditLog'
 import { createAdminAccessSchema } from '#validation/adminAccess'
 import { apiError, readValidatedJsonBody } from '#server-utils/apiErrors'
@@ -14,7 +14,7 @@ export default defineEventHandler(async (event) => {
     .insert(adminAccess)
     .values({ email, active: data.active })
     .onConflictDoNothing({ target: adminAccess.email })
-    .returning()
+    .returning(adminAccessPublicColumns)
 
   if (!created) {
     throw apiError(409, 'accessAlreadyExists')

@@ -205,6 +205,34 @@ Opcionales:
 NUXT_UMAMI_HOST=https://umami.example.com
 NUXT_UMAMI_ID=<site-id>
 NUXT_CSP_REPORT_URI=https://recuento.creup.es/api/csp/report
+SESSION_REVOKE_TOKEN=<token propio de esta app, openssl rand -base64 32>
+```
+
+`SESSION_REVOKE_TOKEN` abre `POST /api/internal/sessions/revoke`, con el que la Intranet cierra de golpe las sesiones de una cuenta. Sin la variable, o con menos de 32 caracteres, responde 503. La llamada va por la red de Docker (`http://recuento-app:3000`); NGINX responde 404 a `/api/internal/` desde fuera.
+
+```bash
+curl -X POST http://recuento-app:3000/api/internal/sessions/revoke \
+  -H "Authorization: Bearer $SESSION_REVOKE_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"google_sub":"<identificador de Google>"}'
+```
+
+Responde `{"matched":true}` si la cuenta había entrado alguna vez y `{"matched":false}` si no.
+
+## Cuentas de Google
+
+Cada acceso queda ligado al identificador de la cuenta de Google (`admin_access.google_sub`) la primera vez que esa cuenta entra. Desde entonces manda el identificador y no la dirección:
+
+- **Cuenta renombrada en Google:** entra igual, y Accesos pasa a mostrar la dirección nueva.
+- **Cuenta borrada y creada otra vez con la misma dirección:** no entra (`identity_conflict`) hasta que alguien pulse «Volver a vincular» en Accesos.
+- **Dos cuentas que intercambian sus direcciones:** no entra ninguna. Pulsa «Volver a vincular» en las dos entradas antes de que vuelvan a entrar.
+- **Dirección nueva añadida en Accesos antes de renombrar la cuenta:** al entrar, las dos entradas se unen en la nueva. Si la nueva está desactivada, la cuenta no entra.
+- **Direcciones de `ADMIN_EMAILS`:** entran siempre, también recreadas. Si se renombra una, hay que cambiarla también en la variable.
+
+Antes de desplegar esta versión por primera vez, comprueba que no hay usuarios unidos a dos cuentas de Google. Si los hay, no podrán entrar hasta que se vuelvan a vincular:
+
+```sql
+SELECT COUNT(*) FROM (SELECT user_id FROM accounts WHERE provider_id = 'google' GROUP BY user_id HAVING COUNT(*) > 1) d;
 ```
 
 ## Google OAuth

@@ -1,75 +1,41 @@
 import type { SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { db } from '~~/server/db'
-import { adminAccess } from '~~/server/db/schema'
 import { logError } from '~~/server/utils/logger'
 import {
+  checkAdminIdentity,
   clearEnvAdminEmailsCache,
   getEnvAdminEmails,
-  isAdminEmailAuthorized,
   isEnvAdminEmail,
+  loadAdminIdentity,
   normalizeAdminEmail,
 } from '~~/server/utils/adminAccess'
+import { fakeDbState, resetFakeDb, type RecordedQuery } from '../helpers/fakeDb'
 
-// No PostgreSQL: the db client is a stub whose select chain resolves to
-// `dbState.rows` and records what each call was given, so the WHERE clause
-// can be rendered and checked. The logger is silenced so its calls can be
-// asserted.
-const dbState = vi.hoisted(() => ({
-  rows: [] as Array<{ id: string }>,
-  queries: [] as Array<{ fields: unknown; table: unknown; where: unknown; limit: unknown }>,
-}))
-
-vi.mock('~~/server/db', () => ({
-  db: {
-    select: vi.fn((fields: unknown) => ({
-      from: (table: unknown) => ({
-        where: (where: unknown) => ({
-          limit: async (limit: unknown) => {
-            dbState.queries.push({ fields, table, where, limit })
-            return dbState.rows
-          },
-        }),
-      }),
-    })),
-  },
-}))
+// No PostgreSQL: every query is recorded and answered by `respond`. The same
+// rules run on a real database in googleIdentity.db.test.ts.
+vi.mock('~~/server/db', async () => (await import('../helpers/fakeDb')).fakeDbModule)
 vi.mock('~~/server/utils/logger', () => ({
   logError: vi.fn(),
   logInfo: vi.fn(),
   logWarn: vi.fn(),
 }))
 
-const select = vi.mocked(db.select)
 const logErrorMock = vi.mocked(logError)
 
 const TTL_MS = 60_000
 
 const dialect = new PgDialect()
 
-/**
- * Asserts that exactly one admin_access lookup ran and that it only matches
- * an active row for `normalizedEmail`: the stub returns `dbState.rows` for any
- * WHERE, so this is what proves the filter itself.
- */
-function expectActiveRowLookup(normalizedEmail: string) {
-  expect(dbState.queries).toHaveLength(1)
-  const [query] = dbState.queries
-  expect(query!.table).toBe(adminAccess)
-  expect(query!.fields).toEqual({ id: adminAccess.id })
-  expect(query!.limit).toBe(1)
-
-  const { sql, params } = dialect.sqlToQuery(query!.where as SQL)
-  expect(sql).toBe('("admin_access"."email" = $1 and "admin_access"."active" = $2)')
-  expect(params).toEqual([normalizedEmail, true])
+/** The WHERE of a recorded query, as SQL. */
+function whereOf(query: RecordedQuery) {
+  const where = query.calls.find((call) => call.method === 'where')?.args[0]
+  return dialect.sqlToQuery(where as SQL)
 }
 
 beforeEach(() => {
   clearEnvAdminEmailsCache()
-  dbState.rows = []
-  dbState.queries = []
-  select.mockClear()
+  resetFakeDb()
   logErrorMock.mockReset()
 })
 
@@ -178,53 +144,118 @@ describe('isEnvAdminEmail', () => {
   })
 })
 
-describe('isAdminEmailAuthorized', () => {
-  it('authorises an ADMIN_EMAILS address without touching the database', async () => {
+describe('checkAdminIdentity', () => {
+  const entry = (over: Record<string, unknown> = {}) => ({
+    id: 'row1',
+    email: 'council@example.com',
+    googleSub: null,
+    active: true,
+    ...over,
+  })
+  const answer = (rows: unknown[], bound: unknown[] = [{ id: 'row1' }]) => {
+    fakeDbState.respond = (query) =>
+      query.root === 'select'
+        ? rows
+        : query.calls.some((call) => call.method === 'returning')
+          ? bound
+          : []
+  }
+  const check = (googleSub: string | null, email = 'council@example.com') =>
+    checkAdminIdentity({ email, googleSub })
+  const updates = () => fakeDbState.queries.filter((query) => query.root === 'update')
+
+  beforeEach(() => {
     vi.stubEnv('ADMIN_EMAILS', 'admin@example.com')
-    await expect(isAdminEmailAuthorized(' Admin@Example.com ')).resolves.toBe(true)
-    expect(select).not.toHaveBeenCalled()
-    expect(dbState.queries).toEqual([])
   })
 
-  it('refuses an empty email without touching the database', async () => {
-    vi.stubEnv('ADMIN_EMAILS', 'admin@example.com')
-    await expect(isAdminEmailAuthorized('   ')).resolves.toBe(false)
-    expect(select).not.toHaveBeenCalled()
-    expect(dbState.queries).toEqual([])
+  it('grants an ADMIN_EMAILS address with any account, without the database', async () => {
+    await expect(check('999', ' Admin@Example.com ')).resolves.toBe('granted')
+    await expect(check(null, 'admin@example.com')).resolves.toBe('granted')
+    expect(fakeDbState.queries).toEqual([])
   })
 
-  it('falls back to an active admin_access row for other addresses', async () => {
-    vi.stubEnv('ADMIN_EMAILS', 'admin@example.com')
-    dbState.rows = [{ id: 'row1' }]
-    await expect(isAdminEmailAuthorized('db-admin@example.com')).resolves.toBe(true)
-    expect(select).toHaveBeenCalledTimes(1)
-    expectActiveRowLookup('db-admin@example.com')
+  it.each([
+    ['an empty address', '100', '   '],
+    ['an account without a sub', null, 'council@example.com'],
+  ])('denies %s without the database', async (_label, googleSub, email) => {
+    await expect(check(googleSub, email)).resolves.toBe('denied')
+    expect(fakeDbState.queries).toEqual([])
   })
 
-  it('looks the address up trimmed and lowercased', async () => {
-    vi.stubEnv('ADMIN_EMAILS', 'admin@example.com')
-    dbState.rows = [{ id: 'row1' }]
-    await expect(isAdminEmailAuthorized('  DB-Admin@Example.COM\t')).resolves.toBe(true)
-    expectActiveRowLookup('db-admin@example.com')
+  it('looks entries up by account and by normalised address', async () => {
+    answer([])
+    await expect(check('100', ' Council@Example.COM')).resolves.toBe('denied')
+    expect(fakeDbState.queries).toHaveLength(1)
+    expect(whereOf(fakeDbState.queries[0]!)).toMatchObject({
+      sql: '("admin_access"."google_sub" = $1 or "admin_access"."email" = $2)',
+      params: ['100', 'council@example.com'],
+    })
   })
 
-  it('refuses an address that is neither in ADMIN_EMAILS nor in the database', async () => {
-    vi.stubEnv('ADMIN_EMAILS', 'admin@example.com')
-    dbState.rows = []
-    await expect(isAdminEmailAuthorized('stranger@example.com')).resolves.toBe(false)
-    expect(select).toHaveBeenCalledTimes(1)
-    expectActiveRowLookup('stranger@example.com')
+  it('grants a bound account and follows it to its new address', async () => {
+    answer([entry({ googleSub: '100' })])
+    await expect(check('100')).resolves.toBe('granted')
+    expect(updates()).toEqual([])
+
+    await expect(check('100', 'renamed@example.com')).resolves.toBe('granted')
+    expect(updates()[0]!.calls.find((call) => call.method === 'set')?.args[0]).toEqual({
+      email: 'renamed@example.com',
+    })
   })
 
-  it('still checks the database when ADMIN_EMAILS is empty', async () => {
-    vi.stubEnv('ADMIN_EMAILS', '')
-    dbState.rows = []
-    await expect(isAdminEmailAuthorized('admin@example.com')).resolves.toBe(false)
-    expectActiveRowLookup('admin@example.com')
+  it('leaves the shown address alone when another entry has it', async () => {
+    answer([
+      entry({ googleSub: '100' }),
+      entry({ id: 'row2', email: 'renamed@example.com', googleSub: '200' }),
+    ])
+    await expect(check('100', 'renamed@example.com')).resolves.toBe('granted')
+    expect(updates()).toEqual([])
+  })
 
-    dbState.queries = []
-    dbState.rows = [{ id: 'row1' }]
-    await expect(isAdminEmailAuthorized('admin@example.com')).resolves.toBe(true)
-    expectActiveRowLookup('admin@example.com')
+  it('denies a renamed account while the unbound entry of its address is inactive', async () => {
+    answer([
+      entry({ googleSub: '100' }),
+      entry({ id: 'row2', email: 'renamed@example.com', active: false }),
+    ])
+    await expect(check('100', 'renamed@example.com')).resolves.toBe('denied')
+    expect(updates()).toEqual([])
+  })
+
+  it('binds an entry only while it is active and unbound', async () => {
+    answer([entry()])
+    await expect(check('100')).resolves.toBe('granted')
+    const bind = updates().at(-1)!
+    expect(bind.transaction).toBeGreaterThan(0)
+    expect(whereOf(bind).sql).toBe(
+      '("admin_access"."id" = $1 and "admin_access"."active" = $2 and "admin_access"."google_sub" is null)'
+    )
+  })
+
+  it('never grants by address an entry bound to another account', async () => {
+    answer([entry({ googleSub: '100' })])
+    await expect(check('200')).resolves.toBe('conflict')
+    expect(updates()).toEqual([])
+  })
+
+  it.each([
+    ['unbound', null],
+    ['bound to the same account', '100'],
+  ])('denies an inactive entry %s', async (_label, googleSub) => {
+    answer([entry({ active: false, googleSub })])
+    await expect(check('100')).resolves.toBe('denied')
+  })
+})
+
+describe('loadAdminIdentity', () => {
+  it('gives no sub to a user joined to two Google accounts', async () => {
+    const row = { email: 'council@example.com', googleSub: '100' }
+    fakeDbState.respond = () => [row]
+    await expect(loadAdminIdentity('u1')).resolves.toEqual(row)
+
+    fakeDbState.respond = () => [row, { ...row, googleSub: '200' }]
+    await expect(loadAdminIdentity('u1')).resolves.toEqual({ ...row, googleSub: null })
+
+    fakeDbState.respond = () => []
+    await expect(loadAdminIdentity('u1')).resolves.toBeNull()
   })
 })
