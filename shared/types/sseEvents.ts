@@ -32,6 +32,8 @@ export interface VoteClosedEvent {
   voteId: string
   eventId: string
   winnerIds: string[]
+  /** Options level on votes for the last place: a tie, none of them won. */
+  tiedIds: string[]
   minimumVotes: number | null
   maxWinners: number | null
   confettiEnabled: boolean

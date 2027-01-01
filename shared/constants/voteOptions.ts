@@ -23,6 +23,45 @@ export const SUGGESTED_OPTION_LABEL_KEYS = [
   ['invalid'],
 ] as const
 
+// Labels of the options that record a ballot without choosing anything, in the
+// languages of the app: accents, case and spaces do not matter. An option
+// created with one of them does not count towards the result unless the
+// request says otherwise.
+const NON_COUNTING_LABELS: ReadonlySet<string> = new Set([
+  // Spanish
+  'blanco',
+  'en blanco',
+  'voto en blanco',
+  'votos en blanco',
+  'abstencion',
+  'abstenciones',
+  'nulo',
+  'nulos',
+  'voto nulo',
+  'votos nulos',
+  // English
+  'blank',
+  'blank vote',
+  'blank votes',
+  'abstain',
+  'abstention',
+  'abstentions',
+  'invalid',
+  'invalid vote',
+  'invalid votes',
+])
+
+/** Whether a new option with this label counts towards the result by default. */
+export function countsByDefault(label: string) {
+  const normalized = label
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase()
+  return !NON_COUNTING_LABELS.has(normalized)
+}
+
 export function getVoteShortcut(index: number) {
   return VOTE_SHORTCUTS[index] ?? null
 }

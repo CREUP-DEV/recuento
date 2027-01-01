@@ -7,6 +7,7 @@ import type { createVoteSchema, updateVoteSchema } from '#validation/votes'
 import { apiError } from './apiErrors'
 import { writeAuditLog } from './auditLog'
 import { pickDefined } from './pickDefined'
+import { hasRecordedVotes } from './recordedVotes'
 import { generateVoteSlug, isVoteSlugConflict } from './slug'
 import { emitContentChanged, emitVoteStatusChange } from './sseManager'
 import { emitVoteCountUpdate } from './voteCountEmitter'
@@ -100,11 +101,13 @@ export async function updateVote(
 ) {
   const voteId = currentVote.id
 
+  const changesResultSettings = data.minimumVotes !== undefined || data.maxWinners !== undefined
+
   // Why this PATCH needs a closed vote, or null when it does not.
   const openVoteError =
     data.visible === false
       ? 'voteHiddenOpenBlocked'
-      : data.minimumVotes !== undefined || data.maxWinners !== undefined
+      : changesResultSettings
         ? 'voteResultSettingsLocked'
         : null
 
@@ -143,6 +146,13 @@ export async function updateVote(
       if (rows.length === 0 && openVoteError) {
         const [current] = await tx.select({ id: votes.id }).from(votes).where(inScope).limit(1)
         if (current) throw apiError(409, openVoteError)
+      }
+
+      // The update above holds the row of a closed vote, so its counts stay
+      // put. Throwing rolls the update back: a result already recorded keeps
+      // the settings it was closed with.
+      if (rows.length > 0 && changesResultSettings && (await hasRecordedVotes(tx, voteId))) {
+        throw apiError(409, 'voteResultRecorded')
       }
       return rows
     })

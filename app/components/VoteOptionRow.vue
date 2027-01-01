@@ -83,7 +83,8 @@ const canShowReorderControls = computed(
 const canShowVoteControls = computed(() => Boolean(props.active) && !props.resultsMode)
 const canShowDelete = computed(() => !props.active && !props.resultsMode)
 const canShowColorControls = computed(() => !props.active && !props.resultsMode)
-const canShowCanWin = computed(() => !props.active && !props.resultsMode)
+// Also with results: an option that should not have counted is corrected here.
+const canShowCanWin = computed(() => !props.active)
 const canShowCount = computed(() => !props.hideCount)
 
 watch(isEditingCount, async (editing) => {

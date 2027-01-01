@@ -97,7 +97,7 @@ docker-compose.production.example.yml
 - Every list carries at least `meta.total` (`/api/events`, `/api/admin/events`; `/api/admin/access` adds `active` and `env`).
 - Deletes answer 204 with no body (`setResponseStatus(event, 204); return null`).
 - `GET /api/admin/session` is a deliberate exception: it returns a bare `{ authenticated, envAdmin }`, which `app/middleware/admin-auth.global.ts` reads.
-- Response DTO types live in `shared/types/api.ts` (`ApiResponse<T>`, `ApiListResponse<T, M>`, `*Dto`, `AdminPanel*`), derived with `import type` from the server builders (`publicDtos.ts` return types, Drizzle `$inferSelect` rows) and wrapped in `JsonSerialized<T>` (dates become strings). Type `$fetch`/`useFetch` with them instead of writing response interfaces by hand. Nuxt auto-imports `shared/types`, so keep the names distinctive and still import them explicitly. The count routes (increment, decrement, set-count) answer `AdminOptionCountDto`, open `AdminVoteOpenedDto` and close `AdminVoteClosedDto` (the vote row plus `winnerIds`), all derived from the `voteCounting.ts` / `voteLifecycle.ts` return types; `tests/shared/apiTypes.test.ts` pins them at the type level (checked by `tsc -p tsconfig.scripts.json`).
+- Response DTO types live in `shared/types/api.ts` (`ApiResponse<T>`, `ApiListResponse<T, M>`, `*Dto`, `AdminPanel*`), derived with `import type` from the server builders (`publicDtos.ts` return types, Drizzle `$inferSelect` rows) and wrapped in `JsonSerialized<T>` (dates become strings). Type `$fetch`/`useFetch` with them instead of writing response interfaces by hand. Nuxt auto-imports `shared/types`, so keep the names distinctive and still import them explicitly. The count routes (increment, decrement, set-count) answer `AdminOptionCountDto`, open `AdminVoteOpenedDto` and close `AdminVoteClosedDto` (the vote row plus `winnerIds` and `tiedIds`), all derived from the `voteCounting.ts` / `voteLifecycle.ts` return types; `tests/shared/apiTypes.test.ts` pins them at the type level (checked by `tsc -p tsconfig.scripts.json`).
 
 ### Admin Auth
 
@@ -140,7 +140,7 @@ docker-compose.production.example.yml
 
 ### Audit Log
 
-`writeAuditLog` records access, event, vote and option changes, including `vote.open`, `vote.close` (counts and `winnerIds`), `option.set_count` (before/after count), `option.create`, `option.update` and `option.reorder`. Increment and decrement are never audited. `writeAuditLog` never throws: a failed insert is logged as `audit.write` (action and target only, since `before`/`after` can hold emails) and never fails the request. An audit written after the change has committed (set-count, open, close) must not fail it: the change is already stored and broadcast, so an error would make the admin roll back or retry something that happened.
+`writeAuditLog` records access, event, vote and option changes, including `vote.open`, `vote.close` (counts, `winnerIds` and `tiedIds`), `option.set_count` (before/after count), `option.create`, `option.update` and `option.reorder`. Increment and decrement are never audited. `writeAuditLog` never throws: a failed insert is logged as `audit.write` (action and target only, since `before`/`after` can hold emails) and never fails the request. An audit written after the change has committed (set-count, open, close) must not fail it: the change is already stored and broadcast, so an error would make the admin roll back or retry something that happened.
 
 ### Health Check
 
@@ -184,7 +184,7 @@ Real-time state of one vote, built on `useVoteEvents` and `createLiveVoteState` 
 
 ### useLiveVotePage
 
-Shared by the public vote page and the projector: first load, one `useVoteStream`, winners and threshold marks, the sr-only `role="status"` announcement (opened, closed, closed with winners; never per count change) and confetti on close. Throws 404 only when the request answered 404. Its third argument goes to `useVoteStream`: the projector passes `{ refetchSpread: false }`, since it is the one screen the room watches.
+Shared by the public vote page and the projector: first load, one `useVoteStream`, winners and threshold marks, the sr-only `role="status"` announcement (opened, closed, closed with winners or a tie; never per count change) and confetti on close (never with a tie). Throws 404 only when the request answered 404. Its third argument goes to `useVoteStream`: the projector passes `{ refetchSpread: false }`, since it is the one screen the room watches.
 
 ### useApiErrorMessage
 
@@ -212,7 +212,7 @@ Language switcher items built from `LOCALE_DEFINITIONS`, used by `AppHeader` and
 
 ### useConfetti
 
-`launchConfetti()` fires the close celebration (`canvas-confetti`, loaded on first use). It does nothing on the server or with `prefers-reduced-motion: reduce`. `useLiveVotePage` calls it when the vote closes with winners and `confettiEnabled`.
+`launchConfetti()` fires the close celebration (`canvas-confetti`, loaded on first use). It does nothing on the server or with `prefers-reduced-motion: reduce`. `useLiveVotePage` calls it when the vote closes with winners, no tie and `confettiEnabled`.
 
 ### useListFlipAnimation
 
@@ -265,6 +265,9 @@ Never redirect from a modal form. Use `refresh()` instead.
 - Mobile counter buttons show the shortcut, or the initials of the option label from the 10th option on (`getOptionButtonText` in `app/utils/initials.ts`).
 - Keyboard shortcuts: assign keys per option via the `shortcut` field. `useVoteKeyboard` ignores auto-repeat (`e.repeat`), IME composition, form fields, `contenteditable` and anything inside a dialog, menu or listbox. In the admin panel they only work while the vote's card is expanded.
 - Hiding a vote (or changing its minimum or winner limit) only updates a vote that is still closed, and hiding an event checks for an open vote again after updating the event row, in the same transaction: with the locks of `openVote`, a hidden vote or event never ends up with an open vote.
+- Winners and ties come from `calculateWinners` (`shared/utils/winnerCalculation.ts`). When more options than places left are level on votes, they go to `tiedIds` and none of them to `winnerIds`; without a minimum or a limit there is one place. With only a minimum, every option that reaches it wins. `VoteTie` shows the tie.
+- A new option whose label is a blank, abstention or invalid one (`countsByDefault` in `shared/constants/voteOptions.ts`) is stored with `canWin` false unless the request sends it.
+- A closed vote that holds votes is read-only on the server too: changing its minimum or limit, or adding, editing, reordering or deleting its options, answers 409 `voteResultRecorded` (`hasRecordedVotes`, asked under the vote's row lock). `canWin` is the exception: the panel corrects it with the results on screen, it is audited as `option.update` and the public pages recalculate. Counts are corrected by reopening the vote.
 - Set final count via direct input (`useCountEdit`, tested): Enter or blur submits once, Escape cancels, and an unchanged number sends nothing. An option takes no edit while it has requests in flight, and a click right after a set count waits for it, so the panel's own clicks never cause a version conflict.
 - Closing waits for the count changes in flight (`settleCounts`, from `app/utils/countRequestQueue.ts`, tested) with new ones paused, and leaves the vote open with a warning if one was not stored or got no answer.
 - `AdminVotePanel` is one vote's card on `/admin/events/[id]`. It keeps the vote actions (open/close, visibility, delete), both option lists (the open vote's counters and the closed vote's draggable editor, whose `sortableOptions` vuedraggable reorders in place) and the keyboard. Counting lives in `useAdminVoteCounts`; the move helpers in `app/utils/optionOrder.ts` (tested). The pieces in `app/components/admin/` only render; the panel sends every request: `AdminVoteHeader`, `AdminVoteSetupSettings` and `AdminVoteAddOption` (both unmounted once the vote leaves setup, and Vue drops an emit from an unmounted component, so they reach the panel through its `save` and `add` props, and it keeps the accordion's `open`; `tests/app/adminTemplates.test.ts` keeps `$fetch` and `defineEmits` out of them), `AdminVoteShortcutHints`, `AdminVoteCounterBar` (the mobile bar, teleported to `body`; it reports its height so the card leaves room), `AdminVoteSettingsModal` and `AdminConfirmDeleteModal`.

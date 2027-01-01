@@ -21,7 +21,8 @@ export const createOptionSchema = z.object({
   label: z.string().min(1).max(500),
   color: colorField,
   shortcut: shortcutField,
-  canWin: z.boolean().optional().default(true),
+  // Left out, it depends on the label (countsByDefault).
+  canWin: z.boolean().optional(),
 })
 
 // Counts change only through increment, decrement and set-count, which require

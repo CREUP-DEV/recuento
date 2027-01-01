@@ -6,6 +6,7 @@ import { voteOptions, votes } from '#db/schema'
 import {
   DEFAULT_OPTION_COLORS,
   VOTE_SHORTCUTS,
+  countsByDefault,
   getVoteShortcut,
 } from '~~/shared/constants/voteOptions'
 import type {
@@ -18,6 +19,7 @@ import { apiError } from './apiErrors'
 import { writeAuditLog } from './auditLog'
 import { isUniqueViolation } from './dbErrors'
 import { pickDefined } from './pickDefined'
+import { hasRecordedVotes } from './recordedVotes'
 import { emitContentChanged } from './sseManager'
 import { emitVoteCountUpdate } from './voteCountEmitter'
 
@@ -41,11 +43,14 @@ type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
  * and a reorder would otherwise renumber the same option rows in different
  * orders and deadlock, and two creates would pick the same next order. They
  * only run on a closed vote, so no count or open waits behind them for long.
+ *
+ * `requireNoVotes` also refuses a closed vote that holds votes: its result is
+ * already published, and the panel shows it read-only.
  */
 async function lockVoteForOptionChange(
   tx: Transaction,
   { eventId, voteId }: VoteRef,
-  { requireClosed }: { requireClosed: boolean }
+  { requireClosed, requireNoVotes }: { requireClosed: boolean; requireNoVotes: boolean }
 ) {
   const [locked] = await tx
     .select({ open: votes.open })
@@ -54,6 +59,9 @@ async function lockVoteForOptionChange(
     .for(requireClosed ? 'no key update' : 'share')
   if (!locked) throw apiError(404, 'voteNotFound')
   if (requireClosed && locked.open) throw apiError(409, 'optionChangeWhileOpen')
+  if (requireNoVotes && (await hasRecordedVotes(tx, voteId))) {
+    throw apiError(409, 'voteResultRecorded')
+  }
 }
 
 /** Maps a lost race on the shortcut index to the same 409 as the pre-check. */
@@ -74,7 +82,11 @@ export async function createVoteOption(
 
   const created = await db
     .transaction(async (tx) => {
-      await lockVoteForOptionChange(tx, { eventId, voteId }, { requireClosed: true })
+      await lockVoteForOptionChange(
+        tx,
+        { eventId, voteId },
+        { requireClosed: true, requireNoVotes: true }
+      )
 
       const existingOptions = await tx
         .select({ id: voteOptions.id, order: voteOptions.order, shortcut: voteOptions.shortcut })
@@ -101,7 +113,7 @@ export async function createVoteOption(
           color: data.color ?? defaultColor,
           shortcut: data.shortcut ?? fallbackShortcut,
           order: nextOrder,
-          canWin: data.canWin ?? true,
+          canWin: data.canWin ?? countsByDefault(data.label),
         })
         .returning()
 
@@ -130,11 +142,11 @@ export async function updateVoteOption(
   const vote = await requireVoteInAdminScope(eventId, voteId)
   const existing = await requireOptionInAdminScope(eventId, voteId, optionId)
 
-  const isStructuralChange =
-    data.label !== undefined ||
-    data.color !== undefined ||
-    data.shortcut !== undefined ||
-    data.canWin !== undefined
+  // Whether an option counts can still be corrected once the vote holds votes
+  // (a blank option left counting); the rest of the option cannot change then.
+  const changesOption =
+    data.label !== undefined || data.color !== undefined || data.shortcut !== undefined
+  const isStructuralChange = changesOption || data.canWin !== undefined
 
   if (vote.open && isStructuralChange) throw apiError(409, 'optionChangeWhileOpen')
 
@@ -162,7 +174,11 @@ export async function updateVoteOption(
   // take the shortcut first, and then the unique index rejects this one.
   const [updated] = await db
     .transaction(async (tx) => {
-      await lockVoteForOptionChange(tx, { eventId, voteId }, { requireClosed: isStructuralChange })
+      await lockVoteForOptionChange(
+        tx,
+        { eventId, voteId },
+        { requireClosed: isStructuralChange, requireNoVotes: changesOption }
+      )
       return tx
         .update(voteOptions)
         .set(updateData)
@@ -202,7 +218,11 @@ export async function reorderVoteOptions(
   if (vote.open) throw apiError(409, 'optionChangeWhileOpen')
 
   const { before, after } = await db.transaction(async (tx) => {
-    await lockVoteForOptionChange(tx, { eventId, voteId }, { requireClosed: true })
+    await lockVoteForOptionChange(
+      tx,
+      { eventId, voteId },
+      { requireClosed: true, requireNoVotes: true }
+    )
 
     const existingOptions = await tx
       .select({ id: voteOptions.id, order: voteOptions.order, color: voteOptions.color })
@@ -289,7 +309,11 @@ export async function deleteVoteOption(
   if (vote.open) throw apiError(409, 'optionChangeWhileOpen')
 
   const deleted = await db.transaction(async (tx) => {
-    await lockVoteForOptionChange(tx, { eventId, voteId }, { requireClosed: true })
+    await lockVoteForOptionChange(
+      tx,
+      { eventId, voteId },
+      { requireClosed: true, requireNoVotes: true }
+    )
 
     const [removed] = await tx
       .update(voteOptions)

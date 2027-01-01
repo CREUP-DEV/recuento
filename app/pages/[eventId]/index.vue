@@ -28,20 +28,31 @@ function scrollToVote(voteId: string) {
   document.getElementById(`vote-${voteId}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
-function getVoteWinnerIds(vote: {
+function getVoteOutcome(vote: {
   open: boolean
   minimumVotes?: number | null
   maxWinners?: number | null
   options?: Array<{ id: string; count: number; canWin?: boolean }>
-}): string[] {
-  if (vote.open || !vote.options?.length) return []
-  return [
-    ...calculateWinners(
-      vote.options.map((o) => ({ id: o.id, count: o.count, canWin: o.canWin ?? true })),
-      vote.minimumVotes ?? null,
-      vote.maxWinners ?? null
-    ).winnerIds,
-  ]
+}) {
+  if (vote.open || !vote.options?.length) return { winnerIds: [], tiedIds: [] }
+  const { winnerIds, tiedIds } = calculateWinners(
+    vote.options.map((o) => ({ id: o.id, count: o.count, canWin: o.canWin ?? true })),
+    vote.minimumVotes ?? null,
+    vote.maxWinners ?? null
+  )
+  return { winnerIds: [...winnerIds], tiedIds: [...tiedIds] }
+}
+
+const voteOutcomes = computed(
+  () => new Map(eventVotes.value.map((vote) => [vote.id, getVoteOutcome(vote)]))
+)
+
+function getVoteWinnerIds(voteId: string): string[] {
+  return voteOutcomes.value.get(voteId)?.winnerIds ?? []
+}
+
+function getVoteTiedIds(voteId: string): string[] {
+  return voteOutcomes.value.get(voteId)?.tiedIds ?? []
 }
 
 // Only a missing event is a 404 (error.vue on SSR, the app.vue boundary on
@@ -206,9 +217,11 @@ onMounted(async () => {
             </template>
             <template v-else>
               <template v-if="vote.options && vote.options.length > 0">
-                <div v-if="getVoteWinnerIds(vote).length > 0" class="mb-4 flex flex-wrap gap-2">
+                <div v-if="getVoteWinnerIds(vote.id).length > 0" class="mb-4 flex flex-wrap gap-2">
                   <span
-                    v-for="opt in vote.options.filter((o) => getVoteWinnerIds(vote).includes(o.id))"
+                    v-for="opt in vote.options.filter((o) =>
+                      getVoteWinnerIds(vote.id).includes(o.id)
+                    )"
                     :key="opt.id"
                     class="bg-warning/5 text-warning ring-warning/25 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-sm font-semibold ring-1 ring-inset"
                   >
@@ -216,7 +229,11 @@ onMounted(async () => {
                     {{ opt.label }}
                   </span>
                 </div>
-                <VoteChart :options="vote.options" :winner-ids="getVoteWinnerIds(vote)" />
+                <VoteTie
+                  :options="vote.options.filter((o) => getVoteTiedIds(vote.id).includes(o.id))"
+                  class="mb-4"
+                />
+                <VoteChart :options="vote.options" :winner-ids="getVoteWinnerIds(vote.id)" />
               </template>
               <p v-else class="text-muted text-sm">{{ t('votes.noVotes') }}</p>
             </template>

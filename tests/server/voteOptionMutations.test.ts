@@ -57,6 +57,14 @@ function isVoteLock(query: RecordedQuery) {
   return query.root === 'select' && query.table === votes
 }
 
+/** Whether the closed vote holds votes (hasRecordedVotes). */
+let recordedVotes: boolean
+
+function isRecordedVotesCheck(query: RecordedQuery) {
+  const columns = query.root === 'select' ? argOf(query, 'select') : undefined
+  return typeof columns === 'object' && columns !== null && 'countedOptionId' in columns
+}
+
 beforeEach(() => {
   resetFakeDb()
   vi.mocked(requireVoteInAdminScope).mockResolvedValue({ id: 'vote1', open: false } as never)
@@ -65,11 +73,15 @@ beforeEach(() => {
   // Every test sets `respond` for the option queries; the vote lock taken at
   // the start of each transaction answers `lockedVote` whatever it sets.
   lockedVote = { open: false }
+  recordedVotes = false
   let respond = fakeDbState.respond
   Object.defineProperty(fakeDbState, 'respond', {
     configurable: true,
-    get: () => (query: RecordedQuery) =>
-      isVoteLock(query) ? (lockedVote ? [lockedVote] : []) : respond(query),
+    get: () => (query: RecordedQuery) => {
+      if (isVoteLock(query)) return lockedVote ? [lockedVote] : []
+      if (isRecordedVotesCheck(query)) return recordedVotes ? [{ countedOptionId: 'opt1' }] : []
+      return respond(query)
+    },
     set: (next: typeof respond) => {
       respond = next
     },
@@ -112,6 +124,51 @@ describe('option changes lock the vote inside their transaction', () => {
       data: { messageKey: 'optionChangeWhileOpen' },
     })
     expect(fakeDbState.queries.some((q) => q.root === 'update' || q.root === 'insert')).toBe(false)
+  })
+})
+
+describe('a closed vote that holds votes', () => {
+  beforeEach(() => {
+    recordedVotes = true
+  })
+
+  it.each([
+    ['adding an option', () => createVoteOption(adminEvent, optionRef, { label: 'Otra' })],
+    ['renaming one', () => updateVoteOption(adminEvent, optionRef, { label: 'Otra' })],
+    ['recolouring one', () => updateVoteOption(adminEvent, optionRef, { color: '#abcdef' })],
+    ['changing a shortcut', () => updateVoteOption(adminEvent, optionRef, { shortcut: '2' })],
+    [
+      'a correction that also renames',
+      () => updateVoteOption(adminEvent, optionRef, { canWin: false, label: 'Otra' }),
+    ],
+    ['reordering', () => reorderVoteOptions(adminEvent, optionRef, { orderedIds: ['opt1'] })],
+    ['deleting one', () => deleteVoteOption(adminEvent, optionRef)],
+  ])('refuses %s and writes nothing', async (_name, run) => {
+    await expect(run()).rejects.toMatchObject({
+      statusCode: 409,
+      data: { messageKey: 'voteResultRecorded' },
+    })
+    const lock = fakeDbState.queries.findIndex(isVoteLock)
+    const check = fakeDbState.queries.findIndex(isRecordedVotesCheck)
+    expect(check).toBeGreaterThan(lock)
+    expect(fakeDbState.queries[check]?.transaction).toBe(fakeDbState.queries[lock]?.transaction)
+    expect(fakeDbState.queries.some((q) => ['update', 'insert', 'execute'].includes(q.root))).toBe(
+      false
+    )
+  })
+
+  it('still corrects whether an option counts, audited and sent to the public pages', async () => {
+    const updated = optionRow({ canWin: false })
+    fakeDbState.respond = (query) => (query.root === 'update' ? [updated] : [])
+    vi.mocked(emitVoteCountUpdate).mockClear()
+
+    await expect(updateVoteOption(adminEvent, optionRef, { canWin: false })).resolves.toEqual(
+      updated
+    )
+    expect(auditValues()).toEqual([
+      expect.objectContaining({ action: 'option.update', after: updated }),
+    ])
+    expect(emitVoteCountUpdate).toHaveBeenCalledExactlyOnceWith('vote1')
   })
 })
 
@@ -196,6 +253,22 @@ describe('createVoteOption', () => {
         after: created,
       },
     ])
+  })
+
+  it.each([
+    ['Sí', undefined, true],
+    ['En blanco', undefined, false],
+    ['Abstention', undefined, false],
+    ['En blanco', true, true],
+    ['Sí', false, false],
+  ])('stores "%s" with canWin %s as %s', async (label, canWin, stored) => {
+    fakeDbState.respond = (query) =>
+      query.root === 'insert' && query.table === voteOptions ? [optionRow()] : []
+
+    await createVoteOption(adminEvent, optionRef, { label, canWin })
+
+    const insert = fakeDbState.queries.find((q) => q.root === 'insert' && q.table === voteOptions)
+    expect(argOf(insert, 'values')).toMatchObject({ canWin: stored })
   })
 
   it('answers 409 when a concurrent create took the shortcut first', async () => {

@@ -208,10 +208,10 @@ NUXT_CSP_REPORT_URI=https://recuento.creup.es/api/csp/report
 SESSION_REVOKE_TOKEN=<token propio de esta app, openssl rand -base64 32>
 ```
 
-`SESSION_REVOKE_TOKEN` abre `POST /api/internal/sessions/revoke`, con el que la Intranet cierra de golpe las sesiones de una cuenta. Sin la variable, o con menos de 32 caracteres, responde 503. La llamada va por la red de Docker (`http://recuento-app:3000`); NGINX responde 404 a `/api/internal/` desde fuera.
+`SESSION_REVOKE_TOKEN` abre `POST /api/internal/sessions/revoke`, con el que la Intranet cierra de golpe las sesiones de una cuenta. Sin la variable, o con menos de 32 caracteres, responde 503. La llamada va por la red de Docker (`http://creup-recuento-app:3000`); NGINX responde 404 a `/api/internal/` desde fuera.
 
 ```bash
-curl -X POST http://recuento-app:3000/api/internal/sessions/revoke \
+curl -X POST http://creup-recuento-app:3000/api/internal/sessions/revoke \
   -H "Authorization: Bearer $SESSION_REVOKE_TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"google_sub":"<identificador de Google>"}'

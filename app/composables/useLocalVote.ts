@@ -7,7 +7,11 @@ import {
   type LocalVoteOption,
   type LocalVoteState,
 } from '@/utils/localVoteState'
-import { DEFAULT_OPTION_COLORS, getVoteShortcut } from '~~/shared/constants/voteOptions'
+import {
+  DEFAULT_OPTION_COLORS,
+  countsByDefault,
+  getVoteShortcut,
+} from '~~/shared/constants/voteOptions'
 
 function makeDefaultState(): LocalVoteState {
   const { t } = useI18n()
@@ -57,7 +61,7 @@ export function useLocalVote() {
       color: DEFAULT_OPTION_COLORS[idx % DEFAULT_OPTION_COLORS.length] ?? null,
       count: 0,
       shortcut: getVoteShortcut(idx),
-      canWin: true,
+      canWin: countsByDefault(label),
     })
   }
 

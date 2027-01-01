@@ -126,7 +126,7 @@ export async function closeVote(event: H3Event, eventId: string, voteId: string)
   const vote = await requireVoteInAdminScope(eventId, voteId)
   if (!vote.open) throw apiError(400, 'voteAlreadyClosed')
 
-  const { updated, options, winnerIds } = await db.transaction(async (tx) => {
+  const { updated, options, winnerIds, tiedIds } = await db.transaction(async (tx) => {
     const [closed] = await tx
       .update(votes)
       .set({ open: false, endedAt: sql`now()` })
@@ -147,7 +147,12 @@ export async function closeVote(event: H3Event, eventId: string, voteId: string)
       closed.maxWinners ?? null
     )
 
-    return { updated: closed, options: rows, winnerIds: [...winners.winnerIds] }
+    return {
+      updated: closed,
+      options: rows,
+      winnerIds: [...winners.winnerIds],
+      tiedIds: [...winners.tiedIds],
+    }
   })
 
   emitVoteStatusChange({
@@ -165,6 +170,7 @@ export async function closeVote(event: H3Event, eventId: string, voteId: string)
     voteId: updated.id,
     eventId: updated.eventId,
     winnerIds: [...winnerIds],
+    tiedIds: [...tiedIds],
     minimumVotes: updated.minimumVotes ?? null,
     maxWinners: updated.maxWinners ?? null,
     confettiEnabled: updated.confettiEnabled,
@@ -179,8 +185,9 @@ export async function closeVote(event: H3Event, eventId: string, voteId: string)
       vote: updated,
       counts: options.map((o) => ({ id: o.id, label: o.label, count: o.count })),
       winnerIds,
+      tiedIds,
     },
   })
 
-  return { ...updated, winnerIds: [...winnerIds] }
+  return { ...updated, winnerIds: [...winnerIds], tiedIds: [...tiedIds] }
 }

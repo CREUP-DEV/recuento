@@ -32,6 +32,8 @@
     "percentage": "Percentage",
     "minimumVotesInfo": "Minimum threshold: {count} vote | Minimum threshold: {count} votes",
     "winners": "Winners",
+    "tie": "Tie",
+    "tieHelp": "These options have the same number of votes and none of them beats the others.",
     "cannotWinLabel": "Does not count toward result"
   },
   "connection": {
@@ -162,6 +164,7 @@
     "cannotWin": "Doesn't count",
     "canWinHelp": "This setting only applies to options that count toward the result.",
     "optionSwitchHelp": "Options that can be considered winners",
+    "resultsSwitchHelp": "You can correct which options count toward the result. It is recalculated at once, on the public page too. To change a count, reopen the vote.",
     "confettiEnabled": "Confetti on close",
     "confettiEnabledHelp": "Launches confetti when announcing results.",
     "selectDate": "Select date",
@@ -278,7 +281,8 @@
     "doesNotCount": "Does not count",
     "voteOpenedAnnouncement": "Vote opened",
     "voteClosedAnnouncement": "Vote closed",
-    "voteClosedWinnersAnnouncement": "Vote closed. Winning option: {winners} | Vote closed. Winning options: {winners}"
+    "voteClosedWinnersAnnouncement": "Vote closed. Winning option: {winners} | Vote closed. Winning options: {winners}",
+    "tieAnnouncement": "Tie between {options}"
   },
   "common": {
     "error": "An error occurred",
@@ -353,6 +357,7 @@
     "voteOpenBlockedByHiddenEvent": "A vote from a hidden event cannot be opened.",
     "voteOpenBlockedByHiddenVote": "A hidden vote cannot be opened.",
     "voteOpenConflict": "Another vote is already open. Close it before opening another one.",
+    "voteResultRecorded": "This vote already holds votes: its options and result settings cannot be changed.",
     "voteResultSettingsLocked": "Result settings cannot be changed while the vote is open.",
     "voteSlugTaken": "Another vote in this event already uses that address (slug). Choose a different one."
   },

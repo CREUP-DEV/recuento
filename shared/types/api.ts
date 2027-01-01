@@ -73,7 +73,7 @@ export type AdminOptionCountDto = JsonSerialized<Awaited<ReturnType<typeof chang
 
 /** POST .../votes/:voteId/open */
 export type AdminVoteOpenedDto = JsonSerialized<Awaited<ReturnType<typeof openVote>>>
-/** POST .../votes/:voteId/close: the vote row plus the winners it closed with. */
+/** POST .../votes/:voteId/close: the vote row plus the winners and ties it closed with. */
 export type AdminVoteClosedDto = JsonSerialized<Awaited<ReturnType<typeof closeVote>>>
 
 /** GET /api/admin/events */

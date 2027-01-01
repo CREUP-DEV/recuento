@@ -348,6 +348,7 @@ describe('closeVote', () => {
     await expect(closeVote(adminEvent, 'event1', 'vote1')).resolves.toEqual({
       ...closed,
       winnerIds: ['yes'],
+      tiedIds: [],
     })
 
     const [update] = fakeDbState.queries
@@ -365,6 +366,7 @@ describe('closeVote', () => {
       voteId: 'vote1',
       eventId: 'event1',
       winnerIds: ['yes'],
+      tiedIds: [],
       minimumVotes: 5,
       maxWinners: 1,
       confettiEnabled: true,
@@ -385,8 +387,29 @@ describe('closeVote', () => {
           { id: 'abst', label: 'ABST', count: 20 },
         ],
         winnerIds: ['yes'],
+        tiedIds: [],
       },
     })
+  })
+
+  it('closes a 10 to 10 as a tie, with no winner, in the answer, the event and the audit', async () => {
+    vi.mocked(requireVoteInAdminScope).mockResolvedValue(
+      voteRow({ open: true, startedAt }) as never
+    )
+    fakeDbState.respond = (query) => {
+      if (query.root === 'update' && query.table === votes) {
+        return [voteRow({ open: false, startedAt, endedAt, maxWinners: 1 })]
+      }
+      if (query.root === 'select' && query.table === voteOptions) {
+        return [optionRow('yes', 10), optionRow('no', 10)]
+      }
+      return []
+    }
+
+    const outcome = { winnerIds: [], tiedIds: ['yes', 'no'] }
+    await expect(closeVote(adminEvent, 'event1', 'vote1')).resolves.toMatchObject(outcome)
+    expect(emitVoteClosed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(outcome))
+    expect(argOf(auditInserts()[0], 'values')).toMatchObject({ after: outcome })
   })
 
   it('still reports the close when the audit insert fails', async () => {
@@ -404,6 +427,7 @@ describe('closeVote', () => {
     await expect(closeVote(adminEvent, 'event1', 'vote1')).resolves.toEqual({
       ...closed,
       winnerIds: ['yes'],
+      tiedIds: [],
     })
 
     expect(emitVoteClosed).toHaveBeenCalledTimes(1)

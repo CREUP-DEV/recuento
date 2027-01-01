@@ -18,12 +18,15 @@ interface Case {
   minimumVotes: number | null
   maxWinners: number | null
   winners: string[]
+  /** Options tied for the last place; none when left out. */
+  tied?: string[]
   reached: string[]
 }
 
-function check({ options, minimumVotes, maxWinners, winners, reached }: Case) {
+function check({ options, minimumVotes, maxWinners, winners, tied = [], reached }: Case) {
   const result = calculateWinners(options, minimumVotes, maxWinners)
   expect(result.winnerIds).toEqual(new Set(winners))
+  expect(result.tiedIds).toEqual(new Set(tied))
   expect(result.thresholdReachedIds).toEqual(new Set(reached))
 }
 
@@ -76,19 +79,21 @@ describe('calculateWinners', () => {
         reached: [],
       },
       {
-        name: 'all options tied at the top win',
+        name: 'options level at the top are tied and none wins',
         options: opts({ a: 2, b: 4, c: 4 }),
         minimumVotes: null,
         maxWinners: null,
-        winners: ['b', 'c'],
+        winners: [],
+        tied: ['b', 'c'],
         reached: [],
       },
       {
-        name: 'all options tied with votes all win',
+        name: 'every option level is a tie with no winner',
         options: opts({ a: 3, b: 3, c: 3 }),
         minimumVotes: null,
         maxWinners: null,
-        winners: ['a', 'b', 'c'],
+        winners: [],
+        tied: ['a', 'b', 'c'],
         reached: [],
       },
       {
@@ -153,11 +158,12 @@ describe('calculateWinners', () => {
         reached: [],
       },
       {
-        name: 'a tie at the cut lets every tied option win',
+        name: 'a tie at the cut leaves the options above it as the only winners',
         options: opts({ d: 1, b: 3, a: 5, c: 3 }),
         minimumVotes: null,
         maxWinners: 2,
-        winners: ['a', 'b', 'c'],
+        winners: ['a'],
+        tied: ['b', 'c'],
         reached: [],
       },
       {
@@ -169,11 +175,12 @@ describe('calculateWinners', () => {
         reached: [],
       },
       {
-        name: 'all tied with maxWinners 1 means all win',
+        name: 'all level with maxWinners 1 is a tie',
         options: opts({ a: 2, b: 2, c: 2 }),
         minimumVotes: null,
         maxWinners: 1,
-        winners: ['a', 'b', 'c'],
+        winners: [],
+        tied: ['a', 'b', 'c'],
         reached: [],
       },
       {
@@ -283,19 +290,21 @@ describe('calculateWinners', () => {
         reached: ['a', 'b', 'c', 'd'],
       },
       {
-        name: 'a tie at the cut lets every tied option in the pool win',
+        name: 'a tie at the cut of the pool leaves the options above it as the only winners',
         options: opts({ a: 7, b: 4, c: 4, d: 2 }),
         minimumVotes: 2,
         maxWinners: 2,
-        winners: ['a', 'b', 'c'],
+        winners: ['a'],
+        tied: ['b', 'c'],
         reached: ['a', 'b', 'c', 'd'],
       },
       {
-        name: 'all tied above the threshold with maxWinners 1 means all win',
+        name: 'all level above the threshold with maxWinners 1 is a tie',
         options: opts({ a: 3, b: 3, c: 3 }),
         minimumVotes: 1,
         maxWinners: 1,
-        winners: ['a', 'b', 'c'],
+        winners: [],
+        tied: ['a', 'b', 'c'],
         reached: ['a', 'b', 'c'],
       },
       {
@@ -313,6 +322,53 @@ describe('calculateWinners', () => {
         maxWinners: 2,
         winners: ['a', 'b'],
         reached: ['a', 'b', 'c'],
+      },
+    ])('$name', check)
+  })
+
+  describe('ties seen in the room', () => {
+    it.each<Case>([
+      {
+        name: 'yes 10, no 10 with one winner is a tie, not two winners',
+        options: opts({ yes: 10, no: 10, blank: [3, false] }),
+        minimumVotes: null,
+        maxWinners: 1,
+        winners: [],
+        tied: ['yes', 'no'],
+        reached: [],
+      },
+      {
+        name: 'yes 10, no 10 with no settings is a tie too',
+        options: opts({ yes: 10, no: 10 }),
+        minimumVotes: null,
+        maxWinners: null,
+        winners: [],
+        tied: ['yes', 'no'],
+        reached: [],
+      },
+      {
+        name: 'a blank count level with the winner does not tie when it does not count',
+        options: opts({ yes: 10, no: 8, blank: [10, false] }),
+        minimumVotes: null,
+        maxWinners: 1,
+        winners: ['yes'],
+        reached: [],
+      },
+      {
+        name: 'as many level options as places all win',
+        options: opts({ a: 5, b: 5, c: 1 }),
+        minimumVotes: null,
+        maxWinners: 2,
+        winners: ['a', 'b'],
+        reached: [],
+      },
+      {
+        name: 'level options win together when only a minimum is set',
+        options: opts({ a: 5, b: 5, c: 1 }),
+        minimumVotes: 5,
+        maxWinners: null,
+        winners: ['a', 'b'],
+        reached: ['a', 'b'],
       },
     ])('$name', check)
   })

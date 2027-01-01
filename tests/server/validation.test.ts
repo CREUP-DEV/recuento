@@ -389,12 +389,11 @@ describe('votes validation', () => {
 })
 
 describe('options validation', () => {
-  it('accepts a full option and defaults canWin to true on create', () => {
+  it('accepts a full option and leaves out a canWin that was not sent', () => {
     expect(parse(createOptionSchema, { label: 'Sí', color: '#22C55e', shortcut: 's' })).toEqual({
       label: 'Sí',
       color: '#22C55e',
       shortcut: 's',
-      canWin: true,
     })
   })
 

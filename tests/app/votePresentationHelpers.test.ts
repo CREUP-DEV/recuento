@@ -41,20 +41,32 @@ describe('describeVoteStatusForScreenReader', () => {
   const joinList = (items: string[]) => items.join(' y ')
 
   it('announces an opened vote', () => {
-    expect(describeVoteStatusForScreenReader(true, ['A'], translate, joinList)).toBe(
+    expect(describeVoteStatusForScreenReader(true, ['A'], [], translate, joinList)).toBe(
       'accessibility.voteOpenedAnnouncement:{}:1'
     )
   })
 
   it('announces a close without winners', () => {
-    expect(describeVoteStatusForScreenReader(false, [], translate, joinList)).toBe(
+    expect(describeVoteStatusForScreenReader(false, [], [], translate, joinList)).toBe(
       'accessibility.voteClosedAnnouncement:{}:1'
     )
   })
 
   it('announces the winners with the plural form for their number', () => {
-    expect(describeVoteStatusForScreenReader(false, ['A', 'B'], translate, joinList)).toBe(
+    expect(describeVoteStatusForScreenReader(false, ['A', 'B'], [], translate, joinList)).toBe(
       'accessibility.voteClosedWinnersAnnouncement:{"winners":"A y B"}:2'
+    )
+  })
+
+  it('announces a tie instead of winners', () => {
+    expect(describeVoteStatusForScreenReader(false, [], ['Sí', 'No'], translate, joinList)).toBe(
+      'accessibility.voteClosedAnnouncement:{}:1. accessibility.tieAnnouncement:{"options":"Sí y No"}:1'
+    )
+  })
+
+  it('announces a tie for the last place after the winners', () => {
+    expect(describeVoteStatusForScreenReader(false, ['A'], ['B', 'C'], translate, joinList)).toBe(
+      'accessibility.voteClosedWinnersAnnouncement:{"winners":"A"}:1. accessibility.tieAnnouncement:{"options":"B y C"}:1'
     )
   })
 })
@@ -80,6 +92,12 @@ describe('vote status announcement timing', () => {
     expect(announcesOn(open, closed)).toBe(true)
     expect(announcesOn(closed, closedWithWinner)).toBe(true)
     expect(announcesOn(closedWithWinner, open)).toBe(true)
+  })
+
+  it('announces a correction that turns a win into a tie', () => {
+    const won = voteAnnouncementKey(true, false, ['A', 'B'])
+    const tied = voteAnnouncementKey(true, false, [], ['A', 'B'])
+    expect(announcesOn(won, tied)).toBe(true)
   })
 
   it('stays silent when nothing it announces changed', () => {

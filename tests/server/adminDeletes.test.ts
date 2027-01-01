@@ -5,7 +5,7 @@ import { getAdminAccessForUpdate } from '~~/server/utils/adminAccess'
 import deleteVote from '~~/server/api/admin/events/[id]/votes/[voteId].delete'
 import deleteOption from '~~/server/api/admin/events/[id]/votes/[voteId]/options/[optionId].delete'
 import deleteAccess from '~~/server/api/admin/access/[id].delete'
-import { fakeDbState, resetFakeDb } from '../helpers/fakeDb'
+import { argOf, fakeDbState, resetFakeDb } from '../helpers/fakeDb'
 import { runWithMiddleware } from '../helpers/h3'
 
 vi.mock('~~/server/db', async () => (await import('../helpers/fakeDb')).fakeDbModule)
@@ -36,9 +36,13 @@ beforeEach(() => {
   vi.mocked(requireVoteInAdminScope).mockResolvedValue({ id: 'vote1', open: false } as never)
   vi.mocked(requireOptionInAdminScope).mockResolvedValue({ id: 'opt1' } as never)
   vi.mocked(getAdminAccessForUpdate).mockResolvedValue({ id: 'acc1' } as never)
-  // Every UPDATE ... RETURNING / SELECT finds its row.
-  fakeDbState.respond = (query) =>
-    query.root === 'insert' ? [] : [{ id: 'row1', eventId: 'event1' }]
+  // Every UPDATE ... RETURNING / SELECT finds its row, but no option holds votes.
+  fakeDbState.respond = (query) => {
+    const columns = query.root === 'select' ? argOf(query, 'select') : undefined
+    const asksForVotes =
+      typeof columns === 'object' && columns !== null && 'countedOptionId' in columns
+    return query.root === 'insert' || asksForVotes ? [] : [{ id: 'row1', eventId: 'event1' }]
+  }
 })
 
 describe('admin deletes', () => {

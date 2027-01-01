@@ -1,6 +1,6 @@
 import type { H3Event } from 'h3'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { auditLog, events, votes } from '~~/server/db/schema'
+import { auditLog, events, voteOptions, votes } from '~~/server/db/schema'
 import { emitContentChanged, emitVoteStatusChange } from '~~/server/utils/sseManager'
 import { emitVoteCountUpdate } from '~~/server/utils/voteCountEmitter'
 import { createVote, requireVoteParentEvent, updateVote } from '~~/server/utils/voteMutations'
@@ -207,6 +207,43 @@ describe('updateVote', () => {
     expect(emitVoteCountUpdate).toHaveBeenCalledExactlyOnceWith('vote_1')
     expect(emitVoteStatusChange).not.toHaveBeenCalled()
     expect(auditActions()).toEqual(['vote.update'])
+  })
+
+  it.each([
+    ['the minimum', { minimumVotes: 5 }],
+    ['the winner limit', { maxWinners: 2 }],
+  ])('refuses to change %s of a closed vote that holds votes', async (_label, data) => {
+    fakeDbState.respond = (query) => {
+      if (query.root === 'update') return [{ ...VOTE_ROW, ...data }]
+      if (query.root === 'select' && query.table === voteOptions) return [{ countedOptionId: 'a' }]
+      return []
+    }
+
+    await expect(updateVote(adminEvent, 'evt_1', VOTE_ROW, data)).rejects.toMatchObject({
+      statusCode: 409,
+      data: { messageKey: 'voteResultRecorded' },
+    })
+
+    // Asked under the row lock of the update, which the throw rolls back.
+    const [update, check] = fakeDbState.queries
+    expect(update?.root).toBe('update')
+    expect(check?.transaction).toBe(update?.transaction)
+    expect(renderSql(argOf(check, 'where')).sql).toContain('"count" > $')
+    expect(fakeDbState.committed).toEqual([])
+    expect(emitVoteCountUpdate).not.toHaveBeenCalled()
+    expect(auditActions()).toEqual([])
+  })
+
+  it('still renames or hides a closed vote that holds votes', async () => {
+    fakeDbState.respond = (query) => {
+      if (query.root === 'update') return [{ ...VOTE_ROW, name: 'Otra', slug: 'otra' }]
+      if (query.root === 'select' && query.table === voteOptions) return [{ countedOptionId: 'a' }]
+      return []
+    }
+
+    await expect(
+      updateVote(adminEvent, 'evt_1', VOTE_ROW, { name: 'Otra', slug: 'otra', visible: false })
+    ).resolves.toMatchObject({ name: 'Otra' })
   })
 
   it('broadcasts a visibility change without re-sending counts', async () => {

@@ -113,14 +113,18 @@ function triggerRedo() {
 
 // ─── Results ──────────────────────────────────────────────────────────────────
 
-const winnerIds = computed(() => {
-  if (props.vote.open) return new Set<string>()
+const outcome = computed(() => {
+  if (props.vote.open) return { winnerIds: new Set<string>(), tiedIds: new Set<string>() }
   return calculateWinners(
     displayOptions.value.map((o) => ({ id: o.id, count: o.count, canWin: o.canWin })),
     props.vote.minimumVotes,
     props.vote.maxWinners
-  ).winnerIds
+  )
 })
+const winnerIds = computed(() => outcome.value.winnerIds)
+const tiedOptions = computed(() =>
+  displayOptions.value.filter((o) => outcome.value.tiedIds.has(o.id))
+)
 
 function getThresholdReached(option: VoteOption) {
   return (
@@ -196,7 +200,8 @@ async function toggleOpen() {
       action === 'close' &&
       props.vote.confettiEnabled &&
       'winnerIds' in res.data &&
-      res.data.winnerIds.length
+      res.data.winnerIds.length &&
+      !res.data.tiedIds.length
     ) {
       launchConfetti()
     }
@@ -572,6 +577,8 @@ useEventListener(window, 'beforeunload', (e: BeforeUnloadEvent) => {
         </div>
       </div>
 
+      <VoteTie v-if="votePhase === 'results'" :options="tiedOptions" />
+
       <div v-if="vote.open" class="space-y-3">
         <VoteOptionRow
           v-for="(option, index) in displayOptions"
@@ -595,9 +602,13 @@ useEventListener(window, 'beforeunload', (e: BeforeUnloadEvent) => {
       </div>
 
       <div v-else ref="closedOptionsContainerRef" class="space-y-3">
-        <p v-if="votePhase === 'setup'" class="text-muted flex items-start gap-2 text-sm">
+        <p class="text-muted flex items-start gap-2 text-sm">
           <UIcon name="i-tabler-toggle-right" class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-          <span>{{ t('admin.optionSwitchHelp') }}</span>
+          <span>
+            {{
+              votePhase === 'results' ? t('admin.resultsSwitchHelp') : t('admin.optionSwitchHelp')
+            }}
+          </span>
         </p>
         <draggable
           :list="sortableOptions"
@@ -626,7 +637,7 @@ useEventListener(window, 'beforeunload', (e: BeforeUnloadEvent) => {
               :results-mode="votePhase === 'results'"
               :hide-count="votePhase === 'setup'"
               :hide-progress="votePhase === 'setup'"
-              hide-can-win-label
+              :hide-can-win-label="votePhase === 'setup'"
               @delete="pendingDeleteOptionId = option.id"
               @update-color="(color) => updateOptionColor(option.id, color)"
               @update-can-win="(canWin) => updateOptionCanWin(option.id, canWin)"

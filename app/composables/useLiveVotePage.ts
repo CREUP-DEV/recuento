@@ -89,6 +89,11 @@ export async function useLiveVotePage(
     displayOptions.value.filter((o) => winnerIds.value.includes(o.id))
   )
 
+  // Level on votes for the last place: shown as a tie, never as winners.
+  const tiedOptions = computed(() =>
+    isOpen.value ? [] : displayOptions.value.filter((o) => results.value.tiedIds.has(o.id))
+  )
+
   const totalVotes = computed(() => rawOptions.value.reduce((sum, o) => sum + o.count, 0))
 
   const details = computed(() => stream.details.value ?? vote.value ?? null)
@@ -99,22 +104,23 @@ export async function useLiveVotePage(
   const projectorPath = computed(() => `${votePath.value}/${VOTE_PROJECTOR_SEGMENT}`)
 
   // One polite announcement per status change (opened, closed, closed with
-  // winners), never per count change and never on load.
+  // winners or a tie), never per count change and never on load.
   const announcement = ref('')
   watch(
     () =>
       voteAnnouncementKey(
         Boolean(vote.value),
         isOpen.value,
-        winnerOptions.value.map((o) => o.label)
+        winnerOptions.value.map((o) => o.label),
+        tiedOptions.value.map((o) => o.label)
       ),
     (next, previous) => {
       if (!shouldAnnounceVoteStatus(previous, next)) return
-      const labels = isOpen.value ? [] : winnerOptions.value.map((o) => o.label)
       const list = new Intl.ListFormat(languageTag(), { type: 'conjunction' })
       announcement.value = describeVoteStatusForScreenReader(
         isOpen.value,
-        labels,
+        winnerOptions.value.map((o) => o.label),
+        tiedOptions.value.map((o) => o.label),
         (key, named, plural) => t(key, named, plural),
         (items) => list.format(items)
       )
@@ -130,7 +136,9 @@ export async function useLiveVotePage(
       last?.type === 'vote-closed' &&
       last.voteId === voteId.value &&
       last.confettiEnabled &&
-      last.winnerIds.length > 0
+      last.winnerIds.length > 0 &&
+      // Left out by a server older than this tab.
+      !last.tiedIds?.length
     ) {
       launchConfetti()
     }
@@ -155,6 +163,7 @@ export async function useLiveVotePage(
     displayOptions,
     winnerIds,
     winnerOptions,
+    tiedOptions,
     totalVotes,
     voteName,
     event,

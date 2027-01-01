@@ -2,21 +2,28 @@ type Translate = (key: string, named: Record<string, unknown>, plural: number) =
 
 /**
  * The screen-reader announcement for a vote's status: opened, closed, or
- * closed with its winners (singular or plural by how many won).
+ * closed with its winners (singular or plural by how many won) and the options
+ * tied for the last place, if any.
  */
 export function describeVoteStatusForScreenReader(
   open: boolean,
   winnerLabels: readonly string[],
+  tiedLabels: readonly string[],
   translate: Translate,
   joinList: (items: string[]) => string
 ): string {
   if (open) return translate('accessibility.voteOpenedAnnouncement', {}, 1)
-  if (winnerLabels.length === 0) return translate('accessibility.voteClosedAnnouncement', {}, 1)
-  return translate(
-    'accessibility.voteClosedWinnersAnnouncement',
-    { winners: joinList([...winnerLabels]) },
-    winnerLabels.length
-  )
+  const closed =
+    winnerLabels.length === 0
+      ? translate('accessibility.voteClosedAnnouncement', {}, 1)
+      : translate(
+          'accessibility.voteClosedWinnersAnnouncement',
+          { winners: joinList([...winnerLabels]) },
+          winnerLabels.length
+        )
+  if (tiedLabels.length === 0) return closed
+  const tie = translate('accessibility.tieAnnouncement', { options: joinList([...tiedLabels]) }, 1)
+  return `${closed}. ${tie}`
 }
 
 /**
@@ -26,10 +33,11 @@ export function describeVoteStatusForScreenReader(
 export function voteAnnouncementKey(
   loaded: boolean,
   open: boolean,
-  winnerLabels: readonly string[]
+  winnerLabels: readonly string[],
+  tiedLabels: readonly string[] = []
 ): string | null {
   if (!loaded) return null
-  return open ? 'open' : ['closed', ...winnerLabels].join('\n')
+  return open ? 'open' : ['closed', ...winnerLabels, 'tied', ...tiedLabels].join('\n')
 }
 
 /** Announce only a change between two loaded states, never the first load. */

@@ -55,6 +55,7 @@ export const API_ERROR_KEYS = [
   'voteOpenBlockedByHiddenEvent',
   'voteOpenBlockedByHiddenVote',
   'voteOpenConflict',
+  'voteResultRecorded',
   'voteResultSettingsLocked',
   'voteSlugTaken',
 ] as const

@@ -15,6 +15,7 @@ const {
   displayOptions,
   winnerIds,
   winnerOptions,
+  tiedOptions,
   totalVotes,
   voteName,
   event,
@@ -93,6 +94,8 @@ useSeoMeta({
           </span>
         </div>
       </div>
+
+      <VoteTie :options="tiedOptions" size="md" class="mb-6" />
 
       <div
         class="border-default bg-default overflow-hidden rounded-2xl border p-6 shadow-sm sm:p-8"

@@ -32,6 +32,8 @@
     "percentage": "Porcentaje",
     "minimumVotesInfo": "Mayoría mínima: {count} voto | Mayoría mínima: {count} votos",
     "winners": "Ganadores/as",
+    "tie": "Empate",
+    "tieHelp": "Estas opciones tienen los mismos votos y ninguna gana a las demás.",
     "cannotWinLabel": "No computa para resultado"
   },
   "connection": {
@@ -162,6 +164,7 @@
     "cannotWin": "No cuenta",
     "canWinHelp": "Esta configuración solo aplica a las opciones que cuentan para el resultado.",
     "optionSwitchHelp": "Opciones que se pueden considerar ganadoras.",
+    "resultsSwitchHelp": "Puedes corregir qué opciones cuentan para el resultado. Se recalcula al momento, también en la página pública. Para cambiar un recuento, reabre la votación.",
     "confettiEnabled": "Confeti al cerrar",
     "confettiEnabledHelp": "Lanza confeti al anunciar los resultados.",
     "selectDate": "Seleccionar fecha",
@@ -278,7 +281,8 @@
     "doesNotCount": "No computa",
     "voteOpenedAnnouncement": "Votación abierta",
     "voteClosedAnnouncement": "Votación cerrada",
-    "voteClosedWinnersAnnouncement": "Votación cerrada. Opción ganadora: {winners} | Votación cerrada. Opciones ganadoras: {winners}"
+    "voteClosedWinnersAnnouncement": "Votación cerrada. Opción ganadora: {winners} | Votación cerrada. Opciones ganadoras: {winners}",
+    "tieAnnouncement": "Empate entre {options}"
   },
   "common": {
     "error": "Ha ocurrido un error",
@@ -353,6 +357,7 @@
     "voteOpenBlockedByHiddenEvent": "No se puede abrir una votación de un evento oculto.",
     "voteOpenBlockedByHiddenVote": "No se puede abrir una votación oculta.",
     "voteOpenConflict": "Ya hay una votación abierta. Ciérrala antes de abrir otra.",
+    "voteResultRecorded": "La votación ya tiene votos anotados: sus opciones y su configuración de resultado no se pueden cambiar.",
     "voteResultSettingsLocked": "No se puede modificar la configuración de resultado con la votación abierta.",
     "voteSlugTaken": "Ya hay otra votación con esa dirección (slug) en este evento. Elige otra."
   },

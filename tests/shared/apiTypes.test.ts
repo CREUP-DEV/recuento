@@ -44,6 +44,7 @@ describe('admin open/close DTOs', () => {
 
   it('only the close response carries the winners', () => {
     expectTypeOf<AdminVoteClosedDto['winnerIds']>().toEqualTypeOf<string[]>()
+    expectTypeOf<AdminVoteClosedDto['tiedIds']>().toEqualTypeOf<string[]>()
     expectTypeOf<AdminVoteOpenedDto>().not.toHaveProperty('winnerIds')
   })
 })

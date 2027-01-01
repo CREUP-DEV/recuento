@@ -5,23 +5,44 @@ export interface WinnerInput {
 }
 
 export interface WinnerResult {
+  /** Options that won outright. */
   winnerIds: Set<string>
+  /** Options level on votes for the last place left: none of them has won. */
+  tiedIds: Set<string>
   thresholdReachedIds: Set<string>
 }
 
-function topNWithTies(eligible: WinnerInput[], n: number): Set<string> {
-  if (n <= 0) return new Set()
-  const sorted = [...eligible].sort((a, b) => b.count - a.count)
-  if (sorted.length === 0) return new Set()
+type Places = Pick<WinnerResult, 'winnerIds' | 'tiedIds'>
 
-  const nthCount = sorted[n - 1]?.count ?? 0
-  const result = new Set<string>()
-  for (const opt of sorted) {
-    if (opt.count >= nthCount) result.add(opt.id)
+/**
+ * Gives `places` winning places to the options with the most votes. When more
+ * options than places left share the last winning count, they are tied: the
+ * ones above them still win.
+ */
+function assignPlaces(eligible: WinnerInput[], places: number): Places {
+  if (places <= 0) return { winnerIds: new Set(), tiedIds: new Set() }
+
+  const sorted = [...eligible].sort((a, b) => b.count - a.count)
+  const last = sorted[places - 1]
+  const next = sorted[places]
+  const tiedCount = last && next && last.count === next.count ? last.count : null
+
+  return {
+    winnerIds: new Set(
+      sorted
+        .slice(0, places)
+        .filter((o) => o.count !== tiedCount)
+        .map((o) => o.id)
+    ),
+    tiedIds: new Set(sorted.filter((o) => o.count === tiedCount).map((o) => o.id)),
   }
-  return result
 }
 
+/**
+ * Winners, ties and threshold marks of a vote. Without a minimum or a limit
+ * there is one place, for the most voted option. With only a minimum, every
+ * option that reaches it wins, so there is nothing to tie for.
+ */
 export function calculateWinners(
   options: WinnerInput[],
   minimumVotes: number | null,
@@ -37,28 +58,11 @@ export function calculateWinners(
     }
   }
 
-  let winnerIds: Set<string>
-
   if (minimumVotes !== null) {
     const pool = options.filter((o) => thresholdReachedIds.has(o.id))
-    if (maxWinners !== null && pool.length > maxWinners) {
-      winnerIds = topNWithTies(pool, maxWinners)
-    } else {
-      winnerIds = new Set(pool.map((o) => o.id))
-    }
-  } else {
-    const eligible = options.filter((o) => o.canWin)
-    const eligibleWithVotes = eligible.filter((o) => o.count > 0)
-
-    if (eligibleWithVotes.length === 0) {
-      winnerIds = new Set()
-    } else if (maxWinners !== null) {
-      winnerIds = topNWithTies(eligibleWithVotes, maxWinners)
-    } else {
-      const maxCount = Math.max(...eligibleWithVotes.map((o) => o.count))
-      winnerIds = new Set(eligibleWithVotes.filter((o) => o.count === maxCount).map((o) => o.id))
-    }
+    return { ...assignPlaces(pool, maxWinners ?? pool.length), thresholdReachedIds }
   }
 
-  return { winnerIds, thresholdReachedIds }
+  const eligible = options.filter((o) => o.canWin && o.count > 0)
+  return { ...assignPlaces(eligible, maxWinners ?? 1), thresholdReachedIds }
 }

@@ -22,6 +22,7 @@ const {
   displayOptions,
   winnerIds,
   winnerOptions,
+  tiedOptions,
   totalVotes,
   voteName,
   event,
@@ -157,6 +158,20 @@ onKeyStroke(['f', 'F'], (e) => {
           class="projector-winner bg-warning/5 text-warning ring-warning/25 inline-flex items-center gap-[0.4em] rounded-full px-[0.8em] py-[0.3em] font-semibold ring-1 ring-inset"
         >
           <UIcon name="i-tabler-trophy" class="size-[1em]" aria-hidden="true" />
+          {{ option.label }}
+        </span>
+      </div>
+
+      <div v-if="tiedOptions.length > 0" class="mt-[3dvh] flex flex-wrap items-center gap-[1.5vw]">
+        <span class="projector-eyebrow text-highlighted font-semibold tracking-wide uppercase">
+          {{ t('votes.tie') }}
+        </span>
+        <span
+          v-for="option in tiedOptions"
+          :key="option.id"
+          class="projector-winner bg-muted text-highlighted ring-default inline-flex items-center gap-[0.4em] rounded-full px-[0.8em] py-[0.3em] font-semibold ring-1 ring-inset"
+        >
+          <UIcon name="i-tabler-equal" class="size-[1em]" aria-hidden="true" />
           {{ option.label }}
         </span>
       </div>

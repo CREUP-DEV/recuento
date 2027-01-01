@@ -78,14 +78,18 @@ function getThresholdReached(optionId: string, count: number, canWin: boolean) {
   return state.value.minimumVotes !== null && canWin && count >= state.value.minimumVotes
 }
 
-const localWinners = computed(() => {
-  if (state.value.open) return new Set<string>()
+const localOutcome = computed(() => {
+  if (state.value.open) return { winnerIds: new Set<string>(), tiedIds: new Set<string>() }
   return calculateWinners(
     state.value.options.map((o) => ({ id: o.id, count: o.count, canWin: o.canWin })),
     state.value.minimumVotes,
     state.value.maxWinners
-  ).winnerIds
+  )
 })
+const localWinners = computed(() => localOutcome.value.winnerIds)
+const localTiedOptions = computed(() =>
+  state.value.options.filter((o) => localOutcome.value.tiedIds.has(o.id))
+)
 
 const { flashingOptionId, flashOption } = useVoteKeyboard(
   computed(() => state.value.options),
@@ -197,7 +201,12 @@ watch(
 function toggleVoteOpen() {
   const wasOpen = state.value.open
   state.value.open = !state.value.open
-  if (wasOpen && localConfettiEnabled.value && localWinners.value.size > 0) {
+  if (
+    wasOpen &&
+    localConfettiEnabled.value &&
+    localWinners.value.size > 0 &&
+    localTiedOptions.value.length === 0
+  ) {
     launchConfetti()
   }
 }
@@ -409,6 +418,8 @@ async function copyResults() {
         </span>
       </div>
     </div>
+
+    <VoteTie v-if="phase === 'results'" :options="localTiedOptions" class="mb-6" />
 
     <!-- Options -->
     <div
